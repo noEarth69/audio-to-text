@@ -1,6 +1,6 @@
 """Manual device check — REQUIRES speakers + microphone and ~2 minutes.
 
-    python scripts/manual_device_check.py
+    python scripts/manual_device_check.py [--no-partials]
 
 Plays Windows TTS through the default output device while recording, so
 run it only when no real Hearsay session is active (it contends for the
@@ -14,6 +14,10 @@ record -> segment -> transcribe -> markdown pass with source labels, printing
 to its text arriving — the real-time latency to watch). Uses the same
 model/device the app would recommend for this machine (downloaded on first
 use if not already cached).
+
+Both mode shows greyed partials, which share the worker with finals. Only
+final results count towards the latency; run once with and once with
+``--no-partials`` to see what partials cost the final text.
 """
 import logging
 import queue
@@ -35,10 +39,15 @@ for _sp in site.getsitepackages():
         os.environ["PATH"] = str(_bin) + os.pathsep + os.environ.get("PATH", "")
 
 from hearsay.audio.mic_service import MicService
+import hearsay.audio.recorder as _recorder_mod
 from hearsay.audio.recorder import AudioRecorder
 from hearsay.constants import AUDIO_SOURCE_BOTH, AUDIO_SOURCE_SYSTEM
 
 OUT = Path(tempfile.mkdtemp(prefix="hearsay_devcheck_"))
+
+NO_PARTIALS = "--no-partials" in sys.argv[1:]
+if NO_PARTIALS:
+    _recorder_mod.PARTIAL_INTERVAL_S = None  # Both mode without greyed partials
 
 # Show the worker's per-utterance "Utterance N (...) transcribed in X.Xs" lines.
 logging.basicConfig(level=logging.WARNING, format="  [%(name)s] %(message)s")
@@ -160,6 +169,7 @@ sentences = [
 ]
 results = []
 latencies = []
+partial_count = 0
 arrivals = queue.Queue()  # (perf_counter at arrival, result), stamped as results land
 
 
@@ -189,6 +199,9 @@ for text in sentences:
             if latency is not None:
                 break
             continue
+        if r.is_partial:
+            partial_count += 1  # display-only; latency is measured on finals
+            continue
         results.append(r)
         if at >= spoken_at and latency is None:
             latency = at - spoken_at
@@ -210,11 +223,19 @@ time.sleep(0.5)
 tq.put(None)
 stamper.join(timeout=5)
 while not arrivals.empty():
-    results.append(arrivals.get_nowait()[1])
+    r = arrivals.get_nowait()[1]
+    if not r.is_partial:
+        results.append(r)
 check(worker.is_alive(), "worker keeps running after the session closes")
 worker.stop()
 worker.join(timeout=30)
 
+print(f"  partials {'off' if NO_PARTIALS else 'on'}: {partial_count} partial result(s) shown",
+      flush=True)
+if NO_PARTIALS:
+    check(partial_count == 0, "no partials with --no-partials")
+else:
+    check(partial_count > 0, "Both mode produced greyed partials while speaking")
 if latencies:
     print(f"  pause->text latency: median {sorted(latencies)[len(latencies) // 2]:.1f}s, "
           f"max {max(latencies):.1f}s (target ~1-1.5 s on GPU)", flush=True)
