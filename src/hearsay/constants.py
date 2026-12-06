@@ -31,6 +31,11 @@ DEFAULT_CPU_MODEL = "small.en"
 DEFAULT_GPU_COMPUTE = "float16"
 DEFAULT_CPU_COMPUTE = "int8"
 
+# Whisper beam search width (1 = greedy). Provisional until the
+# scripts/benchmark_models.py results pick the shipped default.
+DEFAULT_BEAM_SIZE = 5
+BEAM_SIZE_CHOICES = (1, 2, 3, 5)
+
 # Audio source options
 AUDIO_SOURCE_SYSTEM = "system"
 AUDIO_SOURCE_MIC = "microphone"

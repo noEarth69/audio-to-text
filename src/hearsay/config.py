@@ -9,6 +9,7 @@ from pathlib import Path
 
 from hearsay.constants import (
     AUDIO_SOURCE_SYSTEM,
+    DEFAULT_BEAM_SIZE,
     DEFAULT_CPU_COMPUTE,
     DEFAULT_CPU_MODEL,
 )
@@ -35,6 +36,7 @@ class AppConfig:
     device: str = "cpu"
     language: str = "en"
     vad_filter: bool = True
+    beam_size: int = DEFAULT_BEAM_SIZE
 
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))
@@ -51,10 +53,21 @@ class ConfigManager:
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
-                return AppConfig(**{
+                config = AppConfig(**{
                     k: v for k, v in data.items()
                     if k in AppConfig.__dataclass_fields__
                 })
+                if (
+                    isinstance(config.beam_size, bool)
+                    or not isinstance(config.beam_size, int)
+                    or config.beam_size < 1
+                ):
+                    log.warning(
+                        "Invalid beam_size %r in config; using %d",
+                        config.beam_size, DEFAULT_BEAM_SIZE,
+                    )
+                    config.beam_size = DEFAULT_BEAM_SIZE
+                return config
             except Exception:
                 log.warning("Failed to load config, using defaults", exc_info=True)
         return AppConfig()

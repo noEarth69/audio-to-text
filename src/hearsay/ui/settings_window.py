@@ -15,6 +15,7 @@ from hearsay.constants import (
     AUDIO_SOURCE_BOTH,
     AUDIO_SOURCE_MIC,
     AUDIO_SOURCE_SYSTEM,
+    BEAM_SIZE_CHOICES,
     MODEL_TABLE,
 )
 from hearsay.ui.window_icon import apply_window_icon
@@ -156,6 +157,23 @@ class SettingsWindow(ctk.CTkToplevel):
         )
         self._compute_menu.pack(anchor="w", padx=15)
 
+        # ── Beam size ──
+        ctk.CTkLabel(scroll, text="Beam Size", font=("Segoe UI", 14, "bold")).pack(
+            anchor="w", pady=(15, 5)
+        )
+        beam_values = sorted({*BEAM_SIZE_CHOICES, self._config.beam_size})
+        self._beam_var = ctk.StringVar(value=str(self._config.beam_size))
+        ctk.CTkOptionMenu(
+            scroll,
+            variable=self._beam_var,
+            values=[str(v) for v in beam_values],
+            width=100,
+        ).pack(anchor="w", padx=15)
+        ctk.CTkLabel(
+            scroll, text="1 = fastest (greedy); higher = slightly more accurate, slower",
+            font=("Segoe UI", 10), text_color="gray"
+        ).pack(anchor="w", padx=15)
+
         # ── Device ──
         ctk.CTkLabel(scroll, text="Device", font=("Segoe UI", 14, "bold")).pack(
             anchor="w", pady=(15, 5)
@@ -230,6 +248,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._config.device = self._device_var.get()
         self._config.language = self._lang_var.get()
         self._config.vad_filter = self._vad_var.get()
+        self._config.beam_size = int(self._beam_var.get())
         self._config.output_dir = self._dir_var.get()
         self._config_manager.save()
         log.info("Settings saved")

@@ -91,6 +91,16 @@ In **Both** mode each source is transcribed separately and labeled (**Remote** f
 
 A 1-hour recording transcribes in ~7 min on GPU or ~60 min on CPU.
 
+**Beam size** (Settings): `1` is greedy decoding (fastest), larger values search more candidates for slightly better accuracy at some extra latency. The default is 5. A change applies to the next transcription job -- no restart needed.
+
+To compare models and beam sizes on your own hardware, run the benchmark from the project venv:
+
+```bash
+python scripts/benchmark_models.py              # add --record 30 to include your own voice, --distil for distil-large-v3
+```
+
+It synthesizes reference speech to WAV with Windows speech synthesis (never played aloud), cuts it into 3 s / 8 s / 15 s utterances (clean and with pink noise mixed in at 10 dB / 0 dB SNR), and prints load time, median/p90 latency, WER, and peak VRAM for `small.en`, `medium.en`, and `turbo` (CUDA float16, beam 1 and 5) plus `small.en` on CPU int8. It refuses to run while a Hearsay session is recording.
+
 ## Project Structure
 
 ```

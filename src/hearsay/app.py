@@ -131,6 +131,7 @@ class HearsayApp:
             compute_type=self._config.compute_type,
             language=self._config.language,
             vad_filter=self._config.vad_filter,
+            beam_size=self._config.beam_size,
         )
 
     def _start_services(self) -> None:
@@ -168,6 +169,13 @@ class HearsayApp:
         self._refresh_info()
         if self._worker is None:
             return
+        # Beam size is read on every transcribe() call: update the loaded
+        # engine in place so the next job uses it, no reload. (A pending
+        # reload's new engine already got it from _make_engine.)
+        engine = self._worker.engine
+        if engine is not None and engine.beam_size != self._config.beam_size:
+            engine.beam_size = self._config.beam_size
+            log.info("Beam size set to %d", engine.beam_size)
         key = _engine_key(self._config)
         if key != self._engine_key:
             log.info("Model settings changed; reloading model")
