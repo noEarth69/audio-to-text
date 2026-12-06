@@ -7,9 +7,9 @@ priority run FIFO. A job may also define ``dropped()``, called instead of
 ``run`` when the job can't run (no engine loaded, worker stopping).
 
 Recording sessions talk to the worker through a ``WorkerSession``: it
-submits the recorder's windows as FINAL-priority jobs, keeps that session's
-per-source dedup state, and delivers merged, source-tagged
-``TranscriptionResult``s only to that session's result queue.
+submits the recorder's utterances as FINAL-priority jobs (FIFO), keeps the
+recent system text its time-overlap echo guard needs, and delivers
+source-tagged ``TranscriptionResult``s only to that session's result queue.
 """
 
 from __future__ import annotations
@@ -23,8 +23,12 @@ import threading
 import time
 from typing import Any, Callable, Protocol
 
-from hearsay.audio.recorder import AudioChunk
-from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
+from hearsay.audio.segmenter import Utterance
+from hearsay.constants import (
+    AUDIO_SOURCE_MIC,
+    AUDIO_SOURCE_SYSTEM,
+    ECHO_OVERLAP_TOLERANCE_S,
+)
 from hearsay.transcription.engine import TranscriptionResult
 from hearsay.utils.threading_utils import StoppableThread
 
@@ -189,31 +193,39 @@ def _call_safely(callback: Callable | None, *args: Any) -> None:
 class WorkerSession:
     """One recording session's view of the worker.
 
-    Holds the session's per-source overlap-dedup state and result queue,
-    so nothing bleeds across sessions.
+    Holds the session's result queue and the recent system-audio text the
+    echo guard compares mic utterances against, so nothing bleeds across
+    sessions.
     """
 
-    _TAIL_WORD_COUNT = 15  # words kept from previous chunk for overlap matching
-    _MIN_MATCH_WORDS = 2   # minimum overlap length to avoid false positives
     _MIN_ECHO_WORDS = 4    # minimum length before a mic segment can be dropped as echo
     _ECHO_MATCH_RATIO = 0.8  # fraction of mic words matching system text => echo
+    _SYSTEM_HISTORY_S = 60.0  # how far back system text is kept for the echo guard
 
     def __init__(self, worker: TranscriptionWorker, result_queue: queue.Queue) -> None:
         self._worker = worker
         self._result_queue = result_queue
-        self._prev_tails: dict[str, list[str]] = {}  # source -> tail words
+        # Transcribed system utterances: (wall_start, wall_end, normalized words)
+        self._system_history: list[tuple[float, float, list[str]]] = []
         self._cond = threading.Condition()
         self._pending = 0
+        self._submitted = 0
         self._closed = False
 
-    def submit_window(self, chunk: AudioChunk) -> None:
-        """Queue one recorder window for transcription. Safe from any thread."""
+    def submit_utterance(self, utterance: Utterance) -> None:
+        """Queue one utterance for transcription. Safe from any thread.
+
+        Utterances run FIFO, so a system utterance submitted before a mic
+        utterance is transcribed (and visible to the echo guard) first.
+        """
         with self._cond:
             if self._closed:
-                log.warning("Session closed; ignoring chunk %d", chunk.index)
+                log.warning("Session closed; ignoring a %s utterance", utterance.source)
                 return
             self._pending += 1
-        self._worker.submit(_WindowJob(self, chunk))
+            index = self._submitted
+            self._submitted += 1
+        self._worker.submit(_UtteranceJob(self, utterance, index))
 
     def close(self, timeout: float = 60.0) -> bool:
         """Stop accepting work and wait for this session's queued and in-flight
@@ -233,67 +245,73 @@ class WorkerSession:
             self._pending -= 1
             self._cond.notify_all()
 
-    # -- window processing --------------------------------------------------
+    # -- utterance processing -----------------------------------------------
 
-    def _process_window(self, engine: Any, chunk: AudioChunk) -> None:
-        """Transcribe each source in one window and enqueue a merged result."""
+    def _process_utterance(self, engine: Any, utterance: Utterance, index: int) -> None:
+        """Transcribe one utterance and enqueue a source-tagged result."""
         try:
             t0 = time.perf_counter()
-            tagged_segments: list[dict] = []
-            language: str | None = None
-            language_probability = 0.0
-            system_words: list[str] = []
+            # Already cut at pauses by the segmenter: Whisper's own VAD would
+            # only trim the padding the segmenter deliberately kept.
+            result = engine.transcribe(utterance.audio, chunk_index=index, vad_filter=False)
+            source = utterance.source
+            segments = [
+                {**seg, "source": source}
+                for seg in result.segments if seg["text"].strip()
+            ]
 
-            for source, audio in chunk.parts.items():
-                result = engine.transcribe(audio, chunk_index=chunk.index)
-                if not result.text:
-                    continue
-                if language is None:
-                    language = result.language
-                    language_probability = result.language_probability
-
-                original_words = result.text.split()
-                prev_tail = self._prev_tails.get(source, [])
-                if prev_tail:
-                    result = self._deduplicate(result, prev_tail)
-                self._prev_tails[source] = original_words[-self._TAIL_WORD_COUNT:]
-                if not result.text:
-                    continue
-
-                segments = [{**seg, "source": source} for seg in result.segments]
-                if source == AUDIO_SOURCE_MIC and system_words:
+            if source == AUDIO_SOURCE_SYSTEM and segments:
+                self._remember_system(utterance, result.text)
+            elif source == AUDIO_SOURCE_MIC and segments:
+                system_words = self._overlapping_system_words(utterance)
+                if system_words:
                     segments = [
                         seg for seg in segments
                         if not self._is_echo(seg["text"], system_words)
                     ]
-                if source == AUDIO_SOURCE_SYSTEM:
-                    system_words = self._normalized_words(result.text)
-                tagged_segments.extend(segments)
 
             elapsed = time.perf_counter() - t0
-            tagged_segments = [s for s in tagged_segments if s["text"].strip()]
-            tagged_segments.sort(key=lambda s: s["start"])
-            merged_text = " ".join(s["text"].strip() for s in tagged_segments)
-
+            text = " ".join(s["text"].strip() for s in segments)
             log.info(
-                "Chunk %d transcribed in %.1fs: %s",
-                chunk.index,
+                "Utterance %d (%s, %.1fs audio) transcribed in %.1fs: %s",
+                index,
+                source,
+                utterance.duration,
                 elapsed,
-                merged_text[:80] if merged_text else "(empty)",
+                text[:80] if text else "(empty)",
             )
-            if not tagged_segments:
+            if not segments:
                 return
 
             self._result_queue.put(TranscriptionResult(
-                text=merged_text,
-                segments=tagged_segments,
-                language=language or "en",
-                language_probability=language_probability,
-                chunk_index=chunk.index,
-                window_start=chunk.window_start,
+                text=text,
+                segments=segments,
+                language=result.language or "en",
+                language_probability=result.language_probability,
+                chunk_index=index,
+                window_start=utterance.wall_start,
+                dictated=utterance.dictated,
             ))
         except Exception:
-            log.error("Transcription failed for chunk %d", chunk.index, exc_info=True)
+            log.error("Transcription failed for utterance %d", index, exc_info=True)
+
+    def _remember_system(self, utterance: Utterance, text: str) -> None:
+        words = self._normalized_words(text)
+        if not words:
+            return
+        self._system_history.append((utterance.wall_start, utterance.wall_end, words))
+        horizon = utterance.wall_end - self._SYSTEM_HISTORY_S
+        self._system_history = [h for h in self._system_history if h[1] >= horizon]
+
+    def _overlapping_system_words(self, utterance: Utterance) -> list[str]:
+        """System words from utterances whose span overlaps *utterance* (±tolerance)."""
+        lo = utterance.wall_start - ECHO_OVERLAP_TOLERANCE_S
+        hi = utterance.wall_end + ECHO_OVERLAP_TOLERANCE_S
+        words: list[str] = []
+        for start, end, sys_words in sorted(self._system_history):
+            if start <= hi and end >= lo:
+                words.extend(sys_words)
+        return words
 
     @staticmethod
     def _normalize(word: str) -> str:
@@ -305,7 +323,7 @@ class WorkerSession:
         return [w for w in (cls._normalize(t).lower() for t in text.split()) if w]
 
     def _is_echo(self, text: str, system_words: list[str]) -> bool:
-        """True if *text* mostly repeats this window's system audio.
+        """True if *text* mostly repeats overlapping system audio.
 
         Without headphones the microphone picks up the speakers, so remote
         speech shows up a second time on the mic stream — usually with
@@ -325,88 +343,23 @@ class WorkerSession:
             return True
         return False
 
-    def _deduplicate(
-        self,
-        result: TranscriptionResult,
-        prev_tail: list[str],
-    ) -> TranscriptionResult:
-        """Remove overlapping prefix from *result* that duplicates the tail of the previous chunk."""
-        new_words = result.text.split()
-        if len(new_words) < self._MIN_MATCH_WORDS:
-            return result
 
-        # Find the longest prefix of new_words that matches a suffix of prev_tail.
-        best = 0
-        for length in range(self._MIN_MATCH_WORDS, min(len(prev_tail), len(new_words)) + 1):
-            suffix = prev_tail[-length:]
-            prefix = new_words[:length]
-            tail = [self._normalize(w).lower() for w in suffix]
-            head = [self._normalize(w).lower() for w in prefix]
-            # All words after the first must match exactly; the first word of the
-            # new chunk may be truncated (e.g. "replaced" -> "placed") so allow a
-            # suffix-of-word match when the fragment is at least 3 characters.
-            first_ok = tail[0] == head[0] or (len(head[0]) >= 3 and tail[0].endswith(head[0]))
-            if first_ok and tail[1:] == head[1:]:
-                best = length
-
-        if best == 0:
-            return result
-
-        stripped_words = new_words[best:]
-        log.info(
-            "Chunk %d: stripped %d overlapping words: %s",
-            result.chunk_index,
-            best,
-            " ".join(new_words[:best]),
-        )
-
-        if not stripped_words:
-            return TranscriptionResult(
-                text="",
-                segments=[],
-                language=result.language,
-                language_probability=result.language_probability,
-                chunk_index=result.chunk_index,
-            )
-
-        # Rebuild text and trim leading segments that were fully covered by the overlap.
-        new_text = " ".join(stripped_words)
-        chars_removed = len(" ".join(new_words[:best])) + 1  # +1 for the space after
-        trimmed_segments = []
-        for seg in result.segments:
-            seg_text = seg["text"]
-            if chars_removed >= len(seg_text):
-                chars_removed -= len(seg_text) + 1  # +1 for joining space
-                continue
-            if chars_removed > 0:
-                seg = {**seg, "text": seg_text[chars_removed:].lstrip()}
-                chars_removed = 0
-            trimmed_segments.append(seg)
-
-        return TranscriptionResult(
-            text=new_text,
-            segments=trimmed_segments if trimmed_segments else result.segments,
-            language=result.language,
-            language_probability=result.language_probability,
-            chunk_index=result.chunk_index,
-        )
-
-
-class _WindowJob:
-    """One recorder window for one session (FINAL priority)."""
+class _UtteranceJob:
+    """One utterance for one session (FINAL priority)."""
 
     priority = PRIORITY_FINAL
 
-    def __init__(self, session: WorkerSession, chunk: AudioChunk) -> None:
+    def __init__(self, session: WorkerSession, utterance: Utterance, index: int) -> None:
         self._session = session
-        self._chunk = chunk
+        self._utterance = utterance
+        self._index = index
 
     def run(self, engine: Any) -> None:
         try:
-            self._session._process_window(engine, self._chunk)
+            self._session._process_utterance(engine, self._utterance, self._index)
         finally:
             self._session._job_done()
 
     def dropped(self) -> None:
-        log.error("Dropped chunk %d: transcription unavailable", self._chunk.index)
+        log.error("Dropped utterance %d: transcription unavailable", self._index)
         self._session._job_done()

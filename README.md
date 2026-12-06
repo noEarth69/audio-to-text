@@ -74,7 +74,7 @@ Uninstall silently:
 
 1. The main window opens when Hearsay starts (or right-click the tray icon > **Show window**)
 2. Choose a source -- **System**, **Mic**, or **Both** -- and press **Start** (or use the tray menu: **Start Recording** > **System Audio**, **Microphone**, or **Both**)
-3. Audio is transcribed as you record -- lines appear in the window's live transcript with `[m:ss]` times and **Remote**/**Local** tags; the status line shows the model, compute device, and microphone
+3. Audio is transcribed as you record, one utterance at a time -- text appears shortly after each speaker pauses (at least every ~15 s for a non-stop speaker), as lines in the window's live transcript with `[m:ss]` times and **Remote**/**Local** tags; the status line shows the model, compute device, and microphone
 4. Press **Stop** (or **Stop Recording** in the tray) when done -- a timestamped `.md` file is saved to your output directory
 
 Closing the window hides it to the tray; recording continues. Start/Stop in the window and the tray control the same session, and the source can't be changed while recording.
@@ -104,6 +104,7 @@ src/hearsay/
 │   ├── devices.py           # Enumerate loopback + mic devices
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
 │   ├── recorder.py          # AudioRecorder thread (per session)
+│   ├── segmenter.py         # UtteranceSegmenter: Silero VAD, cuts speech at pauses
 │   └── resampler.py         # Resample to 16kHz mono float32
 ├── transcription/
 │   ├── gpu_detect.py        # Detect CUDA, recommend model

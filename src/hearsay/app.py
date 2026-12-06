@@ -231,7 +231,7 @@ class HearsayApp:
             log.warning("Services not started (setup incomplete); ignoring start")
             return
         if self._model_failed:
-            # Recording now would silently drop every window — refuse loudly.
+            # Recording now would silently drop every utterance — refuse loudly.
             log.error("Refusing to start a session: the model failed to load")
             self._set_status("Model failed to load — check Settings")
             if self._tray:
@@ -278,7 +278,7 @@ class HearsayApp:
             log.info("Session cancelled before start; not starting recorder")
             return
         self._recorder = AudioRecorder(
-            on_chunk=session.submit_window,
+            on_utterance=session.submit_utterance,
             source=source,
             loopback_device_name=self._config.loopback_device_name,
             mic_service=self._mic_service,
@@ -396,7 +396,7 @@ class HearsayApp:
         devices_released: threading.Event | None = None,
     ) -> None:
         """Blocking recording teardown — runs on a background thread."""
-        # 1. Stop the recorder first so it flushes its last window to the
+        # 1. Stop the recorder first so it flushes its in-progress utterances to the
         #    worker. Keep waiting until the thread has actually exited —
         #    starting the next session while it still holds the loopback
         #    device is what crashed new recorders in the past.

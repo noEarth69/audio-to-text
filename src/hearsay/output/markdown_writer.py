@@ -29,7 +29,7 @@ _LABEL_RE = re.compile(
 
 
 class MarkdownWriter:
-    """Writes transcript results to a .md file, appending as chunks arrive."""
+    """Writes transcript results to a .md file, appending one per utterance."""
 
     def __init__(self, output_dir: str | Path, title: str | None = None) -> None:
         self.output_dir = Path(output_dir)
@@ -41,7 +41,7 @@ class MarkdownWriter:
         self._header_written = False
         self._body_written = False
 
-        # Track absolute timing across chunks for gap-based paragraph breaks
+        # Wall-clock end of the last written segment, for gap-based paragraph breaks
         self._last_segment_end: float | None = None
         self._last_source: str | None = None
         self._language: str = "en"
@@ -59,9 +59,10 @@ class MarkdownWriter:
         log.info("Transcript file created: %s", self.file_path)
 
     def append(self, result: TranscriptionResult) -> None:
-        """Append a transcription result using segment-level gap detection.
+        """Append one utterance's result using segment-level gap detection.
 
-        A bold source label is inserted whenever the audio source changes
+        Segment times are wall-clock (``window_start`` is the utterance's
+        session-relative start). A bold source label is inserted whenever the audio source changes
         (a single-source recording therefore gets exactly one label at the
         top). Within a source, a long silence still starts a new paragraph.
         """
@@ -103,10 +104,10 @@ class MarkdownWriter:
                 f.write("".join(pieces))
             self._body_written = True
 
-        log.debug("Appended chunk %d to %s", result.chunk_index, self.file_path)
+        log.debug("Appended utterance %d to %s", result.chunk_index, self.file_path)
 
     def _append_fallback(self, result: TranscriptionResult) -> None:
-        """Fallback for results with empty segments (e.g. after dedup)."""
+        """Fallback for results that carry text but no segments."""
         text = result.text.strip()
         if not text:
             return

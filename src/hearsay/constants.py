@@ -7,9 +7,21 @@ APP_AUTHOR = "Hearsay"
 # Audio settings
 SAMPLE_RATE = 16000  # Whisper expects 16kHz
 CHANNELS = 1  # Whisper expects mono
-CHUNK_DURATION_S = 30  # Whisper's native context window
-OVERLAP_DURATION_S = 1  # Overlap between chunks to prevent word splitting
 AUDIO_DTYPE = "float32"
+
+# Pause-driven utterance segmentation (Silero VAD v6, per source)
+VAD_FRAME_SAMPLES = 512       # 32 ms at 16 kHz — Silero's frame size
+VAD_ON_THRESHOLD = 0.5        # speech probability that starts an utterance
+VAD_OFF_THRESHOLD = 0.35      # below this (while speaking) counts as silence
+VAD_MIN_SILENCE_S = 0.6       # silence that ends an utterance
+VAD_PAD_S = 0.2               # audio kept before/after the speech
+VAD_MIN_SPEECH_S = 0.25       # utterances with less speech are dropped (blips)
+VAD_MAX_UTTERANCE_S = 15.0    # force-cut a non-stop speaker at this length...
+VAD_FORCE_CUT_WINDOW_S = 2.0  # ...at the quietest frame of the last 2 s
+
+# Echo guard: a mic utterance is compared with system text whose wall-time
+# span overlaps it, widened by this much on each side.
+ECHO_OVERLAP_TOLERANCE_S = 1.0
 
 # Model table: name -> (parameters, vram_gb, english_only)
 MODEL_TABLE = {
@@ -42,7 +54,8 @@ SOURCE_LABELS = {
     AUDIO_SOURCE_MIC: "Local",
 }
 
-# Windows quieter than this RMS are treated as silence and not transcribed
+# Capture blocks quieter than this RMS count as "no audio" for the
+# silent-capture watchdog below
 SILENCE_RMS_FLOOR = 1e-4
 
 # Silent-capture watchdog: if a session captures no audio (device muted,

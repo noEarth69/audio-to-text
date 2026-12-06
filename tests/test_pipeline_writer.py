@@ -1,12 +1,14 @@
-"""Fast logic tests for the transcription worker and markdown writer.
+"""Fast logic tests for segmentation, the transcription worker and markdown writer.
 
-Runs against a stub engine — no audio hardware, no Whisper model, finishes
-in seconds:
+Runs against a stub engine and scripted speech probabilities — no audio
+hardware, no Whisper model, no ONNX runtime, finishes in seconds:
 
     python tests/test_pipeline_writer.py
 
-Covers: worker sessions (result routing, close/drain, priorities, load
-failure, reload), per-source overlap dedup, fuzzy echo guard, segment merge/sort,
+Covers: the UtteranceSegmenter state machine (end-of-utterance silence,
+pre/post padding, 15 s force-cut at the quietest frame, blips, stream
+stalls), worker sessions (per-utterance transcription, result routing,
+close/drain, priorities, load failure, reload), the time-overlap echo guard,
 source-label placement (switches, single-source, gap paragraphs),
 post-process label preservation, and empty-session output.
 """
@@ -24,11 +26,8 @@ import numpy as np
 
 from hearsay.audio.devices import AudioDevice, match_device_by_name
 from hearsay.audio.mic_service import MIC_OPEN_ATTEMPTS, MicService
-from hearsay.audio.recorder import (
-    AudioChunk,
-    _SilenceMonitor,
-    _SourceBuffer,
-)
+from hearsay.audio.recorder import _MicHold, _SilenceMonitor
+from hearsay.audio.segmenter import Utterance, UtteranceSegmenter
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionResult
@@ -56,6 +55,7 @@ class FakeEngine:
     def __init__(self):
         self.responses = {}
         self.loaded = False
+        self.vad_flags = []
 
     def load(self):
         self.loaded = True
@@ -67,7 +67,8 @@ class FakeEngine:
         self.responses[id(arr)] = (text, segments)
         return arr
 
-    def transcribe(self, audio, chunk_index=0):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+        self.vad_flags.append(vad_filter)
         text, segments = self.responses[id(audio)]
         return TranscriptionResult(
             text=text,
@@ -81,11 +82,11 @@ class FakeEngine:
 _counter = 0
 
 
-def new_arr():
+def new_arr(seconds=1.0):
     """Distinct dummy audio array (identity is what matters, not content)."""
     global _counter
     _counter += 1
-    return np.random.default_rng(_counter).random(16000).astype(np.float32)
+    return np.random.default_rng(_counter).random(int(seconds * 16000)).astype(np.float32)
 
 
 def drain(q):
@@ -97,85 +98,214 @@ def drain(q):
             return items
 
 
-def run_windows(engine, windows):
-    """Feed AudioChunks through a real worker session, return its results."""
+def utt(engine, source, start, seconds, text, segments=None):
+    """Register canned text for a fresh utterance and return the Utterance."""
+    if segments is None:
+        segments = [{"start": 0.2, "end": seconds - 0.2, "text": text}]
+    audio = engine.register(new_arr(seconds), text, segments)
+    return Utterance(source=source, wall_start=start, audio=audio)
+
+
+def run_utterances(engine, utterances):
+    """Feed Utterances through a real worker session, return its results."""
     worker = TranscriptionWorker(engine)
     worker.start()
     tq = queue.Queue()
     session = worker.open_session(tq)
-    for w in windows:
-        session.submit_window(w)
+    for u in utterances:
+        session.submit_utterance(u)
     check(session.close(timeout=10), "session drained on close")
     worker.stop()
     worker.join(timeout=5)
     return drain(tq)
 
 
-print("== _SourceBuffer overlap/tail behavior ==")
-buf = _SourceBuffer("system", overlap_samples=16000)
-buf.append(np.ones(32000, dtype=np.float32))
-cut1 = buf.cut()
-check(len(cut1) == 32000, f"first cut returns all audio ({len(cut1)})")
-buf.append(np.ones(16000, dtype=np.float32) * 0.5)
-cut2 = buf.cut()
-check(len(cut2) == 32000, f"second cut = 1s tail + 1s new ({len(cut2)})")
-check(cut2[0] == 1.0 and cut2[-1] == 0.5, "tail precedes new audio")
-cut3 = buf.cut()
-check(len(cut3) == 0, "cut with no new audio returns empty (no tail re-emit)")
+# ── UtteranceSegmenter (scripted probabilities, no ONNX) ─────────────
 
-print("== Both-mode conversation ==")
+FS = 512
+FRAME_S = FS / 16000  # 32 ms
+SPEECH_AMP, QUIET_AMP = 0.1, 0.001
+
+
+def frames_audio(amps):
+    return np.concatenate([np.full(FS, a, np.float32) for a in amps])
+
+
+class Scripted:
+    """Speech-probability function replaying a fixed script, frame by frame."""
+
+    def __init__(self, probs):
+        self.probs = list(probs)
+        self.calls = 0
+
+    def __call__(self, frame):
+        p = self.probs[self.calls] if self.calls < len(self.probs) else 0.0
+        self.calls += 1
+        return p
+
+
+def energy_prob(frame):
+    """Speech iff the frame is loud — for tests that insert silence frames."""
+    return 0.9 if float(np.sqrt(np.mean(frame.astype(np.float64) ** 2))) > 0.05 else 0.0
+
+
+def make_seg(prob_fn, **kw):
+    out = []
+    seg = UtteranceSegmenter(AUDIO_SOURCE_MIC, out.append, speech_prob=prob_fn, **kw)
+    return seg, out
+
+
+print("== Segmenter: utterance ends after ~600 ms of silence ==")
+lead, speech, tail = 20, 31, 30
+probs = [0.0] * lead + [0.9] * speech + [0.0] * tail
+amps = [QUIET_AMP] * lead + [SPEECH_AMP] * speech + [QUIET_AMP] * tail
+seg, out = make_seg(Scripted(probs))
+audio = frames_audio(amps)
+emit_frame = None
+for i in range(len(probs)):  # one frame at a time to see exactly when it ends
+    seg.feed(audio[i * FS:(i + 1) * FS])
+    if out and emit_frame is None:
+        emit_frame = i
+last_speech = lead + speech - 1
+silence_s = (emit_frame - last_speech) * FRAME_S if emit_frame is not None else None
+check(len(out) == 1, f"one utterance emitted ({len(out)})")
+check(silence_s is not None and 0.6 <= silence_s < 0.65,
+      f"emitted once ~600 ms of silence followed the speech ({silence_s})")
+check(not seg.in_utterance, "segmenter back to idle after the utterance")
+
+print("== Segmenter: pre/post padding ==")
+u = out[0]
+pre = round(lead * FRAME_S - u.wall_start, 3)
+post = round(u.duration - pre - speech * FRAME_S, 3)
+check(0.2 <= pre < 0.25, f"~200 ms of pre-padding before the first speech frame ({pre}s)")
+check(0.2 <= post < 0.25, f"~200 ms of post-padding after the last speech frame ({post}s)")
+pad_n = int(round(pre * 16000))
+check(np.allclose(u.audio[:pad_n], QUIET_AMP) and np.allclose(u.audio[pad_n:pad_n + FS], SPEECH_AMP),
+      "pre-pad is the audio just before speech onset")
+check(np.allclose(u.audio[-int(round(post * 16000)):], QUIET_AMP), "post-pad is the trailing audio")
+check(u.source == AUDIO_SOURCE_MIC and u.final and not u.dictated,
+      "utterance tagged with its source, final, not dictated")
+
+print("== Segmenter: irregular block sizes give the same result ==")
+seg_b, out_b = make_seg(Scripted(probs))
+for i in range(0, len(audio), 700):
+    seg_b.feed(audio[i:i + 700])
+seg_b.flush()
+check(len(out_b) == 1 and np.array_equal(out_b[0].audio, u.audio)
+      and abs(out_b[0].wall_start - u.wall_start) < 1e-9,
+      "reframing arbitrary blocks into 512-sample frames is exact")
+
+print("== Segmenter: hysteresis keeps mid-level frames inside an utterance ==")
+probs_h = [0.9] * 10 + [0.4] * 30 + [0.0] * 25
+seg_h, out_h = make_seg(Scripted(probs_h))
+seg_h.feed(np.zeros(len(probs_h) * FS, np.float32))
+check(len(out_h) == 1 and out_h[0].duration >= 40 * FRAME_S,
+      f"0.4 (between off 0.35 and on 0.5) continues speech ({[round(o.duration, 2) for o in out_h]})")
+
+print("== Segmenter: blips produce nothing ==")
+seg_c, out_c = make_seg(Scripted([0.45] * 100))  # never reaches the on-threshold
+seg_c.feed(np.zeros(100 * FS, np.float32))
+seg_c.flush()
+check(out_c == [], "sub-threshold probabilities never start an utterance")
+seg_d, out_d = make_seg(Scripted([0.0] * 10 + [0.9] * 3 + [0.0] * 40))  # 96 ms blip
+seg_d.feed(np.zeros(53 * FS, np.float32))
+seg_d.flush()
+check(out_d == [], "a sub-250 ms speech blip is discarded")
+
+print("== Segmenter: 15 s force-cut at the quietest frame of the last 2 s ==")
+n = 1250  # 40 s of non-stop speech
+amps_f = [SPEECH_AMP] * n
+amps_f[300] = 0.0001  # quieter, but outside the last-2 s search window
+amps_f[440] = 0.01    # quietest frame inside the window (frames 406..468)
+seg_f, out_f = make_seg(Scripted([0.9] * n))
+seg_f.feed(frames_audio(amps_f))
+seg_f.flush()
+check(len(out_f) >= 3, f"non-stop speech split into several utterances ({len(out_f)})")
+first = out_f[0]
+check(first.wall_start == 0.0 and len(first.audio) == 440 * FS,
+      f"first cut lands on the quietest frame of the last 2 s ({len(first.audio) / FS} frames)")
+check(abs(out_f[1].wall_start - 440 * FRAME_S) < 1e-9,
+      "next utterance starts at the cut frame (no audio lost or repeated)")
+check(sum(len(o.audio) for o in out_f) == n * FS, "cuts partition the audio exactly")
+check(all(o.duration <= 15.0 for o in out_f),
+      f"no utterance exceeds 15 s ({[round(o.duration, 1) for o in out_f]})")
+
+print("== Segmenter: stalled stream (loopback goes quiet) still ends the utterance ==")
+seg_s, out_s = make_seg(energy_prob)
+seg_s.advance_to(9.0)  # nothing captured for the first 9 s
+seg_s.feed(np.full(16000, SPEECH_AMP, np.float32), end_time=10.0)
+check(out_s == [], "no utterance while speech is in progress")
+seg_s.advance_to(10.2)
+check(out_s == [], "a lag within callback jitter is not treated as silence")
+seg_s.advance_to(11.0)
+check(len(out_s) == 1, "time without audio counts as silence and ends the utterance")
+if out_s:
+    check(abs(out_s[0].wall_start - 9.0) < 1e-6,
+          f"wall_start follows capture time, not sample count ({out_s[0].wall_start})")
+seg_s.advance_to(100.0)
+seg_s.feed(np.full(16000, SPEECH_AMP, np.float32), end_time=101.0)
+seg_s.flush()
+check(len(out_s) == 2 and abs(out_s[1].wall_start - 100.0) < 0.05,
+      f"long gaps skip ahead without emitting silence ({[round(o.wall_start, 2) for o in out_s]})")
+
+print("== Segmenter: flush emits the in-progress utterance ==")
+seg_e, out_e = make_seg(Scripted([0.9] * 20))
+seg_e.feed(np.full(20 * FS, SPEECH_AMP, np.float32))
+check(out_e == [] and seg_e.in_utterance and seg_e.utterance_start == 0.0,
+      "utterance still in progress")
+seg_e.flush()
+check(len(out_e) == 1 and len(out_e[0].audio) == 20 * FS, "flush emits it")
+
+print("== Recorder: mic utterances wait for overlapping system speech ==")
+hold = _MicHold(tolerance_s=1.0)
+m1 = Utterance(AUDIO_SOURCE_MIC, 10.0, np.zeros(32000, np.float32))  # 10-12 s
+hold.add(m1)
+check(hold.release(system_busy_since=9.0) == [], "held while system speech started before it is open")
+check(hold.release(system_busy_since=12.5) == [], "held while system speech is within tolerance")
+check(hold.release(system_busy_since=13.5) == [m1], "released once system speech began after it")
+hold.add(m1)
+check(hold.release(system_busy_since=None) == [m1], "released when the system segmenter is idle")
+hold.add(m1)
+check(hold.release(system_busy_since=5.0, force=True) == [m1], "force releases everything (stop)")
+
+print("== Worker + writer: Both-mode conversation ==")
 eng = FakeEngine()
-w0_sys = eng.register(new_arr(), "Hello this is the remote speaker talking now.",
-                      [{"start": 0.5, "end": 3.0, "text": "Hello this is the remote speaker talking now."}])
-w0_mic = eng.register(new_arr(), "Hi there this is the local person.",
-                      [{"start": 3.5, "end": 6.0, "text": "Hi there this is the local person."}])
-w1_sys = eng.register(new_arr(), "talking now. And here is more remote speech.",
-                      [{"start": 0.2, "end": 1.0, "text": "talking now."},
-                       {"start": 1.2, "end": 4.0, "text": "And here is more remote speech."}])
-w1_mic = eng.register(new_arr(), "And here is more remote speech. Yes I agree completely with that.",
-                      [{"start": 1.3, "end": 4.1, "text": "And here is more remote speech."},
-                       {"start": 5.0, "end": 8.0, "text": "Yes I agree completely with that."}])
-w2_mic = eng.register(new_arr(), "Now some more local talk after a pause.",
-                      [{"start": 5.0, "end": 8.0, "text": "Now some more local talk after a pause."}])
-w3_sys = eng.register(new_arr(), "Remote is back um talking again.",
-                      [{"start": 1.0, "end": 3.0, "text": "Remote is back um talking again."}])
-w4_sys = eng.register(new_arr(), "The quick brown fox jumps over the lazy dog today.",
-                      [{"start": 0.5, "end": 4.0, "text": "The quick brown fox jumps over the lazy dog today."}])
-w4_mic = eng.register(new_arr(), "The quick brown box jumps over the lazy dog today. Should I restart it now or wait?",
-                      [{"start": 0.9, "end": 4.4, "text": "The quick brown box jumps over the lazy dog today."},
-                       {"start": 6.0, "end": 8.0, "text": "Should I restart it now or wait?"}])
-
-windows = [
-    AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: w0_sys, AUDIO_SOURCE_MIC: w0_mic}),
-    AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: w1_sys, AUDIO_SOURCE_MIC: w1_mic}),
-    AudioChunk(2, 60.0, {AUDIO_SOURCE_MIC: w2_mic}),
-    AudioChunk(3, 90.0, {AUDIO_SOURCE_SYSTEM: w3_sys}),
-    AudioChunk(4, 120.0, {AUDIO_SOURCE_SYSTEM: w4_sys, AUDIO_SOURCE_MIC: w4_mic}),
+convo = [
+    utt(eng, AUDIO_SOURCE_SYSTEM, 0.0, 3.0, "Hello this is the remote speaker talking now."),
+    utt(eng, AUDIO_SOURCE_MIC, 3.5, 2.5, "Hi there this is the local person."),
+    utt(eng, AUDIO_SOURCE_SYSTEM, 30.0, 4.0, "And here is more remote speech."),
+    # speaker echo of the line above, overlapping it in time -> dropped
+    utt(eng, AUDIO_SOURCE_MIC, 30.3, 4.0, "And here is more remote speech."),
+    utt(eng, AUDIO_SOURCE_MIC, 36.0, 3.0, "Yes I agree completely with that."),
+    utt(eng, AUDIO_SOURCE_MIC, 39.5, 1.5, "And one more thing."),  # <2 s gap: same paragraph
+    utt(eng, AUDIO_SOURCE_MIC, 45.0, 3.0, "Now some more local talk after a pause."),
+    utt(eng, AUDIO_SOURCE_SYSTEM, 60.0, 3.0, "Remote is back um talking again."),
+    utt(eng, AUDIO_SOURCE_SYSTEM, 90.0, 4.0, "The quick brown fox jumps over the lazy dog today."),
+    # fuzzy echo (box/fox) segment dropped, the genuine reply in the same utterance kept
+    utt(eng, AUDIO_SOURCE_MIC, 90.4, 8.0,
+        "The quick brown box jumps over the lazy dog today. Should I restart it now or wait?",
+        [{"start": 0.5, "end": 4.0, "text": "The quick brown box jumps over the lazy dog today."},
+         {"start": 5.6, "end": 7.6, "text": "Should I restart it now or wait?"}]),
+    # same words as the 30 s remote line, but nowhere near it in time -> kept
+    utt(eng, AUDIO_SOURCE_MIC, 200.0, 3.0, "And here is more remote speech."),
 ]
-results = run_windows(eng, windows)
-check(len(results) == 5, f"5 results emitted ({len(results)})")
+results = run_utterances(eng, convo)
+check(all(flag is False for flag in eng.vad_flags),
+      f"utterances transcribed with Whisper's vad_filter off ({set(eng.vad_flags)})")
+check(len(results) == 10, f"10 results: one per utterance, echo-only one dropped ({len(results)})")
+mic_texts = [r.text for r in results if r.segments[0]["source"] == AUDIO_SOURCE_MIC]
+check("And here is more remote speech." in mic_texts and mic_texts.count("And here is more remote speech.") == 1,
+      "overlapping mic echo dropped; non-overlapping mic speech with the same words kept")
+echo_utt = [r for r in results if r.window_start == 90.4]
+check(len(echo_utt) == 1 and [s["text"] for s in echo_utt[0].segments] == ["Should I restart it now or wait?"],
+      "fuzzy echo segment dropped, dissimilar reply in the same utterance kept")
+check([r.window_start for r in results][:3] == [0.0, 3.5, 30.0], "window_start = utterance wall start")
+check(all(len({s["source"] for s in r.segments}) == 1 for r in results), "each result is single-source")
 
-r1 = results[1]
-sys_texts = [s["text"] for s in r1.segments if s["source"] == AUDIO_SOURCE_SYSTEM]
-mic_texts = [s["text"] for s in r1.segments if s["source"] == AUDIO_SOURCE_MIC]
-check(sys_texts == ["And here is more remote speech."],
-      f"window1 system deduped overlap ({sys_texts})")
-check(mic_texts == ["Yes I agree completely with that."],
-      f"window1 mic echo dropped, genuine reply kept ({mic_texts})")
-check(r1.window_start == 30.0, "window_start propagated")
-starts = [s["start"] for s in r1.segments]
-check(starts == sorted(starts), "segments time-sorted")
-
-r4 = results[4]
-mic4 = [s["text"] for s in r4.segments if s["source"] == AUDIO_SOURCE_MIC]
-check(mic4 == ["Should I restart it now or wait?"],
-      f"fuzzy echo (box/fox) dropped, dissimilar reply kept ({mic4})")
-
-print("== Writer: labels, gaps, post-process ==")
 writer = MarkdownWriter(OUT, title="Test Both")
 for r in results:
     writer.append(r)
-writer.finalize(total_duration=125)
+writer.finalize(total_duration=205)
 writer.post_process()
 content = writer.file_path.read_text(encoding="utf-8")
 print("---- transcript ----")
@@ -187,21 +317,32 @@ check("**Remote:** Hello" in content, "first label at top")
 check(re.findall(r"\*\*(Remote|Local):\*\*", content) == ["Remote", "Local"] * 3,
       "labels alternate on every source switch")
 check("]:**" not in content, "no [m:ss] timestamps in labels")
+check("with that. And one more thing." in content, "same-source utterances <2 s apart share a paragraph")
 check("\n\nNow some more local talk" in content,
-      "same-source long gap gets paragraph break without new label")
+      "same-source >=2 s gap gets a paragraph break without a new label")
+check("\n\nThe quick brown fox" in content, "paragraph gap measured on wall-clock utterance times")
 check(" um " not in content, "post-process still strips fillers")
-check("Recording duration: 2m 5s" in content, "footer duration present")
+check("Recording duration: 3m 25s" in content, "footer duration present")
 check("No speech was captured" not in content, "no empty-session note for real session")
+
+print("== Echo guard: time overlap with ±1 s tolerance ==")
+eng_e = FakeEngine()
+line = "Testing the tolerance window right now."
+res_e = run_utterances(eng_e, [
+    utt(eng_e, AUDIO_SOURCE_SYSTEM, 300.0, 2.0, line),
+    utt(eng_e, AUDIO_SOURCE_MIC, 302.8, 2.0, line),   # starts 0.8 s after -> within tolerance
+    utt(eng_e, AUDIO_SOURCE_MIC, 303.5, 2.0, line),   # starts 1.5 s after -> kept
+    utt(eng_e, AUDIO_SOURCE_MIC, 300.5, 1.0, "Yes exactly."),  # short reply never dropped
+])
+starts_e = [r.window_start for r in res_e]
+check(starts_e == [300.0, 303.5, 300.5],
+      f"echo within ±1 s dropped; later repeat and short reply kept ({starts_e})")
 
 print("== Writer: single source -> one label ==")
 eng2 = FakeEngine()
-s0 = eng2.register(new_arr(), "Only remote speech here.",
-                   [{"start": 0.0, "end": 2.0, "text": "Only remote speech here."}])
-s1 = eng2.register(new_arr(), "Continuing without switching.",
-                   [{"start": 0.5, "end": 2.5, "text": "Continuing without switching."}])
-results2 = run_windows(eng2, [
-    AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: s0}),
-    AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: s1}),
+results2 = run_utterances(eng2, [
+    utt(eng2, AUDIO_SOURCE_SYSTEM, 0.0, 2.0, "Only remote speech here."),
+    utt(eng2, AUDIO_SOURCE_SYSTEM, 30.0, 2.5, "Continuing without switching."),
 ])
 writer2 = MarkdownWriter(OUT, title="Test Single")
 for r in results2:
@@ -228,8 +369,8 @@ worker5 = TranscriptionWorker(eng5)
 worker5.start()
 qa, qb = queue.Queue(), queue.Queue()
 sess_a, sess_b = worker5.open_session(qa), worker5.open_session(qb)
-sess_a.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: a0}))
-sess_b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: b0}))
+sess_a.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, a0))
+sess_b.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, b0))
 check(sess_a.close(timeout=5) and sess_b.close(timeout=5), "both sessions drained")
 texts_a, texts_b = [r.text for r in drain(qa)], [r.text for r in drain(qb)]
 check(texts_a == ["Session A speech."], f"session A got only its result ({texts_a})")
@@ -249,20 +390,20 @@ class GatedEngine(FakeEngine):
         self.gate = threading.Event()
         self.entered = threading.Event()
 
-    def transcribe(self, audio, chunk_index=0):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None):
         self.entered.set()
         self.gate.wait(timeout=10)
-        return super().transcribe(audio, chunk_index)
+        return super().transcribe(audio, chunk_index, vad_filter)
 
 
 eng6 = GatedEngine()
-g0 = eng6.register(new_arr(), "Slow window.", [{"start": 0.0, "end": 1.0, "text": "Slow window."}])
+g0 = eng6.register(new_arr(), "Slow utterance.", [{"start": 0.0, "end": 1.0, "text": "Slow utterance."}])
 g1 = eng6.register(new_arr(), "Next session.", [{"start": 0.0, "end": 1.0, "text": "Next session."}])
 worker6 = TranscriptionWorker(eng6)
 worker6.start()
 q6 = queue.Queue()
 sess6 = worker6.open_session(q6)
-sess6.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: g0}))
+sess6.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, g0))
 check(eng6.entered.wait(timeout=5), "window job is in flight")
 check(sess6.close(timeout=0.2) is False, "close() times out while work is still in flight")
 closed = []
@@ -273,13 +414,13 @@ check(not closed, "close() is still waiting on the in-flight job")
 eng6.gate.set()
 closer.join(timeout=5)
 check(closed == [True], f"close() returns True once drained ({closed})")
-check([r.text for r in drain(q6)] == ["Slow window."], "in-flight result delivered before close returned")
+check([r.text for r in drain(q6)] == ["Slow utterance."], "in-flight result delivered before close returned")
 check(worker6.is_alive(), "worker keeps running after session close")
-sess6.submit_window(AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: g1}))
-check(drain(q6) == [], "closed session no longer accepts windows")
+sess6.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 30.0, g1))
+check(drain(q6) == [], "closed session no longer accepts utterances")
 q6b = queue.Queue()
 sess6b = worker6.open_session(q6b)
-sess6b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: g1}))
+sess6b.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, g1))
 check(sess6b.close(timeout=5), "later session drained")
 check([r.text for r in drain(q6b)] == ["Next session."], "worker serves a later session")
 worker6.stop()
@@ -295,9 +436,9 @@ class OrderEngine(FakeEngine):
         super().__init__()
         self.order = order
 
-    def transcribe(self, audio, chunk_index=0):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None):
         self.order.append(f"final{chunk_index}")
-        return super().transcribe(audio, chunk_index)
+        return super().transcribe(audio, chunk_index, vad_filter)
 
 
 class BlockingJob:
@@ -334,8 +475,8 @@ blocker = BlockingJob()
 worker7.submit(blocker)
 check(blocker.started.wait(timeout=5), "worker held on a blocking job")
 sess7 = worker7.open_session(queue.Queue())
-sess7.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: p0}))
-sess7.submit_window(AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: p1}))
+sess7.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, p0))
+sess7.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 30.0, p1))
 ptt = PttJob(order)
 worker7.submit(ptt)
 blocker.release.set()
@@ -364,7 +505,7 @@ worker8.start()
 q8 = queue.Queue()
 sess8 = worker8.open_session(q8)
 x0 = broken.register(new_arr(), "Lost.", [{"start": 0.0, "end": 1.0, "text": "Lost."}])
-sess8.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: x0}))
+sess8.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, x0))
 check(sess8.close(timeout=5), "jobs are dropped (not stuck) while no engine is loaded")
 check(len(failures) == 1 and isinstance(failures[0], RuntimeError),
       f"on_load_failed called with the exception ({failures})")
@@ -382,7 +523,7 @@ check(worker8.loaded and worker8.engine is good, "reload() swapped in the new en
 check(loaded_calls == [True], f"on_loaded fired after reload ({loaded_calls})")
 q8b = queue.Queue()
 sess8b = worker8.open_session(q8b)
-sess8b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: y0}))
+sess8b.submit_utterance(Utterance(AUDIO_SOURCE_SYSTEM, 0.0, y0))
 check(sess8b.close(timeout=5), "session on the reloaded engine drained")
 check([r.text for r in drain(q8b)] == ["Back in business."], "reloaded engine transcribes")
 
@@ -587,39 +728,81 @@ check(len(sd_pr.streams) == 3 and not sd_pr.streams[-1].closed, "restart opened 
 mic4.stop()
 check(mic4.ensure_open().exception(timeout=1) is not None, "commands after stop() fail fast")
 
-print("== MicService: recorder subscribes for a mic session ==")
+print("== MicService: recorder segments a mic session ==")
 import hearsay.audio.recorder as rec_mod  # noqa: E402
+
+
+def _wait_subscribed(mic, deadline_s=5):
+    deadline = time.monotonic() + deadline_s
+    while not mic._subscribers and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def _wait_for(pred, deadline_s=5):
+    deadline = time.monotonic() + deadline_s
+    while not pred() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return pred()
+
 
 sd_rec = _FakeCallbackSD()
 mic5 = _make_mic(sd_rec)
 emitted, fatal = [], []
 rec = rec_mod.AudioRecorder(
-    on_chunk=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5, on_fatal=fatal.append,
+    on_utterance=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
+    on_fatal=fatal.append, speech_prob_factory=lambda: energy_prob,
 )
 rec.start()
-deadline = time.monotonic() + 5
-while not mic5._subscribers and time.monotonic() < deadline:
-    time.sleep(0.02)
+_wait_subscribed(mic5)
 check(len(mic5._subscribers) == 1, "recorder subscribed to the mic service")
-sd_rec.streams[-1].feed(np.full(24000, 0.1))  # 1.5 s of audible audio
+sd_rec.streams[-1].feed(np.full(16000, 0.1))  # 1 s of speech...
+sd_rec.streams[-1].feed(np.zeros(16000))      # ...then 1 s of pause
+check(_wait_for(lambda: len(emitted) == 1),
+      f"utterance emitted after the pause, while still recording ({len(emitted)})")
+sd_rec.streams[-1].feed(np.full(24000, 0.1))  # 1.5 s of speech, no pause before stop
 t0 = time.perf_counter()
 rec.stop()
 rec.join(timeout=5)
 check(not rec.is_alive() and time.perf_counter() - t0 < 1.0, "recorder stops in under 1 s")
 check(not mic5._subscribers, "recorder unsubscribed on stop")
-check(len(emitted) == 1 and AUDIO_SOURCE_MIC in emitted[0].parts
-      and len(emitted[0].parts[AUDIO_SOURCE_MIC]) == 24000,
-      f"final window handed to on_chunk ({[c.parts.keys() for c in emitted]})")
+check(len(emitted) == 2 and all(u.source == AUDIO_SOURCE_MIC for u in emitted)
+      and len(emitted[1].audio) >= 24000,
+      f"in-progress utterance flushed on stop ({[round(u.duration, 2) for u in emitted]})")
 check(not fatal, "no fatal error on a user stop")
 check(mic5.is_active(), "mic stream stays open after the session ends")
 
+print("== Recorder: silent-capture warning fed by per-block RMS ==")
+saved = rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S
+rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S = 0.4, 60
+try:
+    alerts = []
+    rec3 = rec_mod.AudioRecorder(
+        on_utterance=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
+        on_fatal=fatal.append, on_no_audio=lambda: alerts.append(time.monotonic()),
+        speech_prob_factory=lambda: energy_prob,
+    )
+    rec3.start()
+    _wait_subscribed(mic5)
+    for _ in range(10):  # a live-but-silent device: blocks arrive, all below the floor
+        sd_rec.streams[-1].feed(np.zeros(1600))
+        time.sleep(0.1)
+    check(len(alerts) == 1, f"silent capture alerts once ({len(alerts)})")
+    alerts.clear()
+    for _ in range(10):  # audible audio keeps re-arming the watchdog
+        sd_rec.streams[-1].feed(np.full(1600, 0.01))
+        time.sleep(0.1)
+    check(alerts == [], "audible blocks keep the warning quiet")
+    rec3.stop()
+    rec3.join(timeout=5)
+finally:
+    rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S = saved
+
 rec2 = rec_mod.AudioRecorder(
-    on_chunk=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5, on_fatal=fatal.append,
+    on_utterance=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
+    on_fatal=fatal.append, speech_prob_factory=lambda: energy_prob,
 )
 rec2.start()
-deadline = time.monotonic() + 5
-while not mic5._subscribers and time.monotonic() < deadline:
-    time.sleep(0.02)
+_wait_subscribed(mic5)
 sd_rec.streams[-1].active = False  # device vanished under the session
 rec2.join(timeout=5)
 check(not rec2.is_alive() and len(fatal) == 1, f"dead mic stream -> on_fatal ({fatal})")

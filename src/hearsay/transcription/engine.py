@@ -14,14 +14,14 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class TranscriptionResult:
-    """Result from transcribing one audio chunk."""
+    """Result from transcribing one utterance (or other audio clip)."""
 
     text: str
     segments: list[dict]  # [{start, end, text, source?}, ...]
     language: str
     language_probability: float
     chunk_index: int
-    window_start: float = 0.0  # wall-clock seconds since recording started
+    window_start: float = 0.0  # wall-clock start of the audio, seconds since recording started
     is_partial: bool = False  # in-progress text, superseded by a final; never written
     dictated: bool = False  # push-to-talk dictation rather than session audio
 
@@ -66,12 +66,16 @@ class TranscriptionEngine:
         self,
         audio: np.ndarray,
         chunk_index: int = 0,
+        vad_filter: bool | None = None,
     ) -> TranscriptionResult:
         """Transcribe a float32 16kHz mono audio array.
 
         Args:
             audio: Audio data as float32 numpy array at 16kHz.
             chunk_index: Index of this chunk (for ordering).
+            vad_filter: Override the engine's Whisper VAD setting for this
+                call (None = use ``self.vad_filter``). Session utterances are
+                already cut at pauses, so they pass False.
 
         Returns:
             TranscriptionResult with text and segment details.
@@ -83,7 +87,7 @@ class TranscriptionEngine:
             audio,
             beam_size=5,
             language=self.language if self.language else None,
-            vad_filter=self.vad_filter,
+            vad_filter=self.vad_filter if vad_filter is None else vad_filter,
             vad_parameters={"min_silence_duration_ms": 500},
         )
 

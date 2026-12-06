@@ -1,4 +1,5 @@
-"""AudioRecorder thread: captures loopback and/or microphone audio in chunks."""
+"""AudioRecorder thread: captures loopback and/or microphone audio and cuts
+it into utterances at speaker pauses (one UtteranceSegmenter per source)."""
 
 from __future__ import annotations
 
@@ -6,19 +7,17 @@ import logging
 import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
 from hearsay.audio.resampler import resample
+from hearsay.audio.segmenter import SpeechProb, Utterance, UtteranceSegmenter
 from hearsay.constants import (
     AUDIO_SOURCE_BOTH,
     AUDIO_SOURCE_MIC,
     AUDIO_SOURCE_SYSTEM,
-    CHUNK_DURATION_S,
-    OVERLAP_DURATION_S,
-    SAMPLE_RATE,
+    ECHO_OVERLAP_TOLERANCE_S,
     SILENCE_ALERT_S,
     SILENCE_REALERT_S,
     SILENCE_RMS_FLOOR,
@@ -36,60 +35,73 @@ log = logging.getLogger(__name__)
 _OPEN_ATTEMPTS = 5
 _OPEN_RETRY_DELAY_S = 2.0
 
-_OVERLAP_SAMPLES = int(OVERLAP_DURATION_S * SAMPLE_RATE)
-
-# Windows shorter than this are dropped (Whisper hallucinates on slivers).
-_MIN_WINDOW_SAMPLES = SAMPLE_RATE  # 1 second
-
 _FRAMES_PER_BUFFER = 512
 
+# How often the recorder thread hands captured audio to the segmenters. Small,
+# so an utterance is emitted promptly once its trailing silence is reached and
+# stop() takes effect quickly.
+_POLL_S = 0.05
 
-@dataclass
-class AudioChunk:
-    """One wall-clock window of captured audio, split per source.
 
-    parts maps source name ('system'/'microphone') to 16kHz mono float32
-    audio, ordered system-first so the transcription worker can use the system text
-    to filter microphone echo. Sources that were silent for the whole
-    window are omitted.
+class _SourceFeed:
+    """Thread-safe hand-off of captured blocks from a capture callback to the
+    recorder thread, each stamped with its arrival time (monotonic seconds).
+
+    Callbacks only append; VAD scoring and segmentation run on the recorder
+    thread so capture callbacks stay quick.
     """
 
-    index: int
-    window_start: float  # seconds since recording started
-    parts: dict[str, np.ndarray]
-
-
-class _SourceBuffer:
-    """Thread-safe frame accumulator for one capture stream.
-
-    Capture callbacks append; the recorder thread cuts a window every
-    CHUNK_DURATION_S. Each cut is prefixed with the previous window's
-    tail (OVERLAP_DURATION_S) so words spanning a boundary transcribe
-    intact; the transcription worker strips the duplicated text afterwards.
-    """
-
-    def __init__(self, source: str, overlap_samples: int = _OVERLAP_SAMPLES) -> None:
+    def __init__(self, source: str) -> None:
         self.source = source
-        self._overlap = overlap_samples
         self._lock = threading.Lock()
-        self._frames: list[np.ndarray] = []
-        self._tail = np.empty(0, dtype=np.float32)
+        self._blocks: list[tuple[float, np.ndarray]] = []
 
     def append(self, mono: np.ndarray) -> None:
+        stamped = (time.monotonic(), mono)
         with self._lock:
-            self._frames.append(mono)
+            self._blocks.append(stamped)
 
-    def cut(self) -> np.ndarray:
-        """Drain buffered audio; empty when nothing arrived since the last cut."""
+    def drain(self) -> list[tuple[float, np.ndarray]]:
         with self._lock:
-            if not self._frames:
-                return np.empty(0, dtype=np.float32)
-            new = np.concatenate(self._frames)
-            self._frames.clear()
-            data = np.concatenate([self._tail, new]) if len(self._tail) else new
-            if self._overlap > 0:
-                self._tail = data[-self._overlap:].copy()
-            return data
+            blocks, self._blocks = self._blocks, []
+        return blocks
+
+
+class _MicHold:
+    """Delay mic utterances until any system speech overlapping them is out.
+
+    The worker's echo guard compares a mic utterance with system text whose
+    wall-time span overlaps it, so that system utterance must reach the worker
+    first (jobs run FIFO). Speaker echo ends on the mic at about the same time
+    as on loopback, but the system segmenter may still be inside the matching
+    utterance; a mic utterance is released once the system segmenter is idle or
+    its in-progress utterance began after the mic utterance (plus tolerance)
+    ended. Pure, so it unit-tests without devices.
+    """
+
+    def __init__(self, tolerance_s: float = ECHO_OVERLAP_TOLERANCE_S) -> None:
+        self._tolerance = tolerance_s
+        self._held: list[Utterance] = []
+
+    def add(self, utterance: Utterance) -> None:
+        self._held.append(utterance)
+
+    def release(self, system_busy_since: float | None, force: bool = False) -> list[Utterance]:
+        """Return (and forget) the mic utterances that may now be transcribed.
+
+        ``system_busy_since`` is the wall start of the system segmenter's
+        in-progress utterance, or None while it is idle.
+        """
+        ready: list[Utterance] = []
+        keep: list[Utterance] = []
+        for utt in self._held:
+            if (force or system_busy_since is None
+                    or system_busy_since > utt.wall_end + self._tolerance):
+                ready.append(utt)
+            else:
+                keep.append(utt)
+        self._held = keep
+        return ready
 
 
 class _SilenceMonitor:
@@ -98,7 +110,7 @@ class _SilenceMonitor:
     A session whose device is muted, unplugged, blocked, or wedged opens
     cleanly and reports 'active' while delivering no audio — otherwise
     invisible until the session ends. This tracks wall-clock time since the
-    last non-silent window and signals an alert after ``alert_s`` of silence,
+    last non-silent capture block and signals an alert after ``alert_s`` of silence,
     then re-signals every ``repeat_s`` while capture stays silent. Pure and
     time-injected (all times are monotonic seconds passed in) so it unit-tests
     without threads or hardware.
@@ -130,21 +142,27 @@ class _SilenceMonitor:
 
 
 class AudioRecorder(StoppableThread):
-    """Record audio and hand per-source AudioChunk windows to a sink.
+    """Record audio and hand per-source Utterances to a sink.
 
-    All capture is callback-driven; the thread's own loop only waits on
-    the stop event and cuts a window every CHUNK_DURATION_S of wall
-    clock, so stop() takes effect within ~0.5s even when no system audio
-    is playing (blocking loopback reads used to hang for tens of seconds).
+    All capture is callback-driven; callbacks only stamp and queue blocks.
+    The thread's own loop wakes every ~50 ms, runs each source's queued audio
+    through its UtteranceSegmenter (Silero VAD), and forwards finished
+    utterances — so text can follow a pause within about a second, and
+    stop() takes effect quickly even when no system audio is playing
+    (blocking loopback reads used to hang for tens of seconds).
 
     The loopback stream is opened per session here; microphone audio comes
     from the app-lifetime MicService, which this recorder subscribes to for
     the session's duration (it never opens the mic itself).
 
+    In Both mode, mic utterances are held back until any system utterance
+    overlapping them has been forwarded (see ``_MicHold``), so the worker's
+    time-overlap echo guard sees the system text first.
+
     Args:
-        on_chunk: Sink called from this thread with each AudioChunk window
-            (e.g. a transcription session's submit method). Must not block
-            for long, or stop() latency suffers.
+        on_utterance: Sink called from this thread with each finished
+            Utterance (e.g. a transcription session's submit method). Must
+            not block for long, or stop() latency suffers.
         source: One of 'system', 'microphone', 'both'.
         loopback_device_index: PyAudioWPatch device index for loopback
             (None = resolve loopback_device_name at open time).
@@ -158,11 +176,13 @@ class AudioRecorder(StoppableThread):
             audio for SILENCE_ALERT_S (device muted, unplugged, blocked, or
             wedged). Recording continues so it recovers if the device returns;
             called again every SILENCE_REALERT_S while still silent.
+        speech_prob_factory: Builds one speech-probability function per
+            source (default: a streaming Silero VAD). Injectable for tests.
     """
 
     def __init__(
         self,
-        on_chunk: Callable[[AudioChunk], None],
+        on_utterance: Callable[[Utterance], None],
         source: str = AUDIO_SOURCE_SYSTEM,
         loopback_device_index: int | None = None,
         loopback_channels: int = 2,
@@ -171,9 +191,10 @@ class AudioRecorder(StoppableThread):
         mic_service: MicService | None = None,
         on_fatal: Callable[[Exception], None] | None = None,
         on_no_audio: Callable[[], None] | None = None,
+        speech_prob_factory: Callable[[], SpeechProb] | None = None,
     ) -> None:
         super().__init__(name="AudioRecorder")
-        self.on_chunk = on_chunk
+        self.on_utterance = on_utterance
         self.source = source
         self.loopback_device_index = loopback_device_index
         self.loopback_channels = loopback_channels
@@ -182,6 +203,7 @@ class AudioRecorder(StoppableThread):
         self.mic_service = mic_service
         self.on_fatal = on_fatal
         self.on_no_audio = on_no_audio
+        self.speech_prob_factory = speech_prob_factory
 
     def run(self) -> None:
         log.info("AudioRecorder started (source=%s)", self.source)
@@ -212,10 +234,10 @@ class AudioRecorder(StoppableThread):
         p = pyaudio.PyAudio()
         try:
             self._resolve_loopback_device()
-            buf = _SourceBuffer(AUDIO_SOURCE_SYSTEM)
-            stream = self._open_loopback_stream(p, buf)
+            feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
+            stream = self._open_loopback_stream(p, feed)
             try:
-                self._capture_windows([buf], [lambda: self._stream_active(stream)])
+                self._capture([feed], [lambda: self._stream_active(stream)])
             finally:
                 self._close_stream(stream)
         finally:
@@ -227,10 +249,10 @@ class AudioRecorder(StoppableThread):
             if self.stopped():
                 return
             raise RuntimeError("Microphone stream could not be opened")
-        buf = _SourceBuffer(AUDIO_SOURCE_MIC)
-        token = self.mic_service.subscribe(buf.append)
+        feed = _SourceFeed(AUDIO_SOURCE_MIC)
+        token = self.mic_service.subscribe(feed.append)
         try:
-            self._capture_windows([buf], [self.mic_service.is_active])
+            self._capture([feed], [self.mic_service.is_active])
         finally:
             self.mic_service.unsubscribe(token)
 
@@ -252,8 +274,8 @@ class AudioRecorder(StoppableThread):
         Loopback is opened here through PyAudioWPatch; the mic comes from the
         app-lifetime MicService (sounddevice, on its own thread — the two
         libraries conflict when initialised on one thread). Nothing is mixed:
-        each source keeps its own buffer and the worker transcribes them
-        separately so transcripts can label who was speaking. If one source
+        each source has its own segmenter and the worker transcribes its
+        utterances separately so transcripts can label who was speaking. If one source
         fails, recording continues with the other rather than losing the
         session.
         """
@@ -262,14 +284,14 @@ class AudioRecorder(StoppableThread):
         p = pyaudio.PyAudio()
         mic_token: int | None = None
         try:
-            buffers: list[_SourceBuffer] = []
+            feeds: list[_SourceFeed] = []
             alive: list[Callable[[], bool]] = []
             stream = None
             try:
                 self._resolve_loopback_device()
-                lb_buf = _SourceBuffer(AUDIO_SOURCE_SYSTEM)
-                stream = self._open_loopback_stream(p, lb_buf)
-                buffers.append(lb_buf)
+                lb_feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
+                stream = self._open_loopback_stream(p, lb_feed)
+                feeds.append(lb_feed)
                 alive.append(lambda: self._stream_active(stream))
             except Exception:
                 if self.stopped():
@@ -285,20 +307,20 @@ class AudioRecorder(StoppableThread):
                 log.error("Microphone service unavailable", exc_info=True)
                 mic_ok = False
             if mic_ok:
-                mic_buf = _SourceBuffer(AUDIO_SOURCE_MIC)
-                mic_token = self.mic_service.subscribe(mic_buf.append)
-                buffers.append(mic_buf)
+                mic_feed = _SourceFeed(AUDIO_SOURCE_MIC)
+                mic_token = self.mic_service.subscribe(mic_feed.append)
+                feeds.append(mic_feed)
                 alive.append(self.mic_service.is_active)
             elif not self.stopped():
                 log.error("Microphone capture unavailable — continuing with system audio only")
 
             if self.stopped():
                 return
-            if not buffers:
+            if not feeds:
                 raise RuntimeError("Neither system audio nor microphone could be opened")
 
             try:
-                self._capture_windows(buffers, alive)
+                self._capture(feeds, alive)
             finally:
                 if stream is not None:
                     self._close_stream(stream)
@@ -328,7 +350,7 @@ class AudioRecorder(StoppableThread):
         self.loopback_channels = dev.channels
         self.loopback_rate = dev.sample_rate
 
-    def _open_loopback_stream(self, p: Any, buf: _SourceBuffer) -> Any:
+    def _open_loopback_stream(self, p: Any, feed: _SourceFeed) -> Any:
         import pyaudiowpatch as pyaudio
 
         rate, channels = self.loopback_rate, self.loopback_channels
@@ -336,7 +358,7 @@ class AudioRecorder(StoppableThread):
         def callback(in_data, frame_count, time_info, status_flags):
             try:
                 audio = np.frombuffer(in_data, dtype=np.int16)
-                buf.append(resample(audio, rate, channels))
+                feed.append(resample(audio, rate, channels))
             except Exception:
                 log.error("Error in loopback callback", exc_info=True)
             return (None, pyaudio.paContinue)
@@ -395,90 +417,116 @@ class AudioRecorder(StoppableThread):
         except Exception:
             return False
 
-    # ── Window cutting ─────────────────────────────────────────────
+    # ── Segmentation ───────────────────────────────────────────────
 
-    def _capture_windows(
+    def _capture(
         self,
-        buffers: list[_SourceBuffer],
+        feeds: list[_SourceFeed],
         alive_checks: list[Callable[[], bool]],
     ) -> None:
-        """Cut a window from every source buffer each CHUNK_DURATION_S of wall clock.
+        """Run every source's captured audio through its segmenter until stopped.
 
-        alive_checks[i] reports whether buffers[i]'s source is still capturing;
-        when every source has gone dead the session fails (-> on_fatal).
+        feeds are ordered system-first. alive_checks[i] reports whether
+        feeds[i]'s source is still capturing; when every source has gone dead
+        the session fails (-> on_fatal).
         """
         session_start = time.monotonic()
-        window_open = 0.0  # elapsed seconds when the current window began
-        chunk_index = 0
+        make_prob = self.speech_prob_factory
+        if make_prob is None:
+            from hearsay.audio.segmenter import SileroSpeechProb
+            make_prob = SileroSpeechProb
+
+        hold = _MicHold()
+        has_system = any(f.source == AUDIO_SOURCE_SYSTEM for f in feeds)
+
+        def route(utterance: Utterance) -> None:
+            if has_system and utterance.source == AUDIO_SOURCE_MIC:
+                hold.add(utterance)
+            else:
+                self._forward(utterance)
+
+        segmenters = {
+            f.source: UtteranceSegmenter(f.source, on_utterance=route, speech_prob=make_prob())
+            for f in feeds
+        }
+        system_seg = segmenters.get(AUDIO_SOURCE_SYSTEM)
+
+        def release(force: bool = False) -> None:
+            busy = system_seg.utterance_start if system_seg is not None else None
+            for utterance in hold.release(busy, force=force):
+                self._forward(utterance)
+
         dead_warned: set[int] = set()
         silence = _SilenceMonitor(SILENCE_ALERT_S, SILENCE_REALERT_S)
         silence.start(session_start)
 
-        while not self.stopped():
-            self.wait(timeout=0.5)
-            now = time.monotonic()
+        try:
+            while not self.stopped():
+                self.wait(timeout=_POLL_S)
+                now = time.monotonic()
+                self._pump(feeds, segmenters, silence, session_start, now)
+                release()
 
-            for i, is_alive in enumerate(alive_checks):
-                if i not in dead_warned and not self._check_alive(is_alive):
-                    dead_warned.add(i)
-                    log.warning("Capture stream %d (%s) is no longer active",
-                                i, buffers[i].source if i < len(buffers) else "?")
-            if alive_checks and len(dead_warned) == len(alive_checks) and not self.stopped():
-                raise RuntimeError("All capture streams stopped unexpectedly")
+                for i, is_alive in enumerate(alive_checks):
+                    if i not in dead_warned and not self._check_alive(is_alive):
+                        dead_warned.add(i)
+                        log.warning("Capture stream %d (%s) is no longer active",
+                                    i, feeds[i].source if i < len(feeds) else "?")
+                if alive_checks and len(dead_warned) == len(alive_checks) and not self.stopped():
+                    raise RuntimeError("All capture streams stopped unexpectedly")
 
-            # Silent-capture watchdog: a stream can stay "active" while the
-            # device delivers no audio (muted, unplugged, blocked, or wedged).
-            # Alert loudly but keep recording so the session recovers if the
-            # device returns.
-            if self.on_no_audio and not self.stopped() and silence.should_alert(now):
-                log.warning(
-                    "No audio captured for %.0fs (source=%s) — alerting user",
-                    now - silence.last_audio, self.source,
-                )
-                try:
-                    self.on_no_audio()
-                except Exception:
-                    log.error("on_no_audio callback failed", exc_info=True)
+                # Silent-capture watchdog: a stream can stay "active" while the
+                # device delivers no audio (muted, unplugged, blocked, or
+                # wedged). Alert loudly but keep recording so the session
+                # recovers if the device returns.
+                if self.on_no_audio and not self.stopped() and silence.should_alert(now):
+                    log.warning(
+                        "No audio captured for %.0fs (source=%s) — alerting user",
+                        now - silence.last_audio, self.source,
+                    )
+                    try:
+                        self.on_no_audio()
+                    except Exception:
+                        log.error("on_no_audio callback failed", exc_info=True)
+        finally:
+            # Flush in-progress utterances so the tail of the recording isn't lost.
+            self._pump(feeds, segmenters, silence, session_start, None)
+            for seg in segmenters.values():
+                seg.flush()
+            release(force=True)
 
-            elapsed = now - session_start
-            if elapsed - window_open < CHUNK_DURATION_S:
-                continue
-            if self._emit_window(buffers, chunk_index, window_open):
-                silence.note_audio(now)
-            chunk_index += 1
-            window_open = elapsed
+    @staticmethod
+    def _pump(
+        feeds: list[_SourceFeed],
+        segmenters: dict[str, UtteranceSegmenter],
+        silence: _SilenceMonitor,
+        session_start: float,
+        now: float | None,
+    ) -> None:
+        """Feed each source's queued blocks to its segmenter (system first).
 
-        # Flush the final partial window so the tail of the recording isn't lost.
-        self._emit_window(buffers, chunk_index, window_open)
+        Every block with audible RMS re-arms the silent-capture watchdog. With
+        ``now`` given, time the stream did not deliver counts as silence, so a
+        loopback that goes quiet still ends its utterance.
+        """
+        for feed in feeds:
+            seg = segmenters[feed.source]
+            for stamp, block in feed.drain():
+                if len(block):
+                    rms = float(np.sqrt(np.mean(np.square(block, dtype=np.float64))))
+                    if rms >= SILENCE_RMS_FLOOR:
+                        silence.note_audio(stamp)
+                seg.feed(block, end_time=stamp - session_start)
+            if now is not None:
+                seg.advance_to(now - session_start)
 
-    def _emit_window(
-        self,
-        buffers: list[_SourceBuffer],
-        chunk_index: int,
-        window_start: float,
-    ) -> bool:
-        """Emit one window's non-silent audio. Returns True if any was captured."""
-        parts: dict[str, np.ndarray] = {}
-        for buf in buffers:
-            data = buf.cut()
-            if len(data) < _MIN_WINDOW_SAMPLES:
-                continue
-            rms = float(np.sqrt(np.mean(np.square(data, dtype=np.float64))))
-            if rms < SILENCE_RMS_FLOOR:
-                continue
-            parts[buf.source] = data
-
-        if not parts:
-            return False
-
-        chunk = AudioChunk(index=chunk_index, window_start=window_start, parts=parts)
+    def _forward(self, utterance: Utterance) -> None:
         log.debug(
-            "Window %d emitted (start=%.0fs, %s)",
-            chunk_index, window_start,
-            ", ".join(f"{s}={len(a)}" for s, a in parts.items()),
+            "Utterance emitted (%s, start=%.1fs, %.1fs)",
+            utterance.source, utterance.wall_start, utterance.duration,
         )
         try:
-            self.on_chunk(chunk)
+            self.on_utterance(utterance)
         except Exception:
-            log.error("on_chunk sink failed; dropped window %d", chunk_index, exc_info=True)
-        return True
+            log.error("on_utterance sink failed; dropped a %s utterance",
+                      utterance.source, exc_info=True)
