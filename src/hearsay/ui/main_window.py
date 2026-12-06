@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import tkinter as tk
 from typing import Callable
 
@@ -14,6 +15,7 @@ from hearsay.constants import (
     AUDIO_SOURCE_MIC,
     AUDIO_SOURCE_SYSTEM,
 )
+from hearsay.dictation.push_to_talk import PTT_RECORDING, PTT_TRANSCRIBING
 from hearsay.ui.window_icon import apply_window_icon
 
 log = logging.getLogger(__name__)
@@ -27,8 +29,12 @@ _SOURCE_LABELS = {
 _LABEL_TO_SOURCE = {label: source for source, label in _SOURCE_LABELS.items()}
 
 
+_PTT_RED = "#dc3232"
+
+
 class MainWindow(ctk.CTkToplevel):
-    """Compact main window: Start/Stop, source selector, status, transcript.
+    """Compact main window: Start/Stop, source selector, status, transcript,
+    push-to-talk indicator, and the dictation history.
 
     The window never changes its own recording state on click: Start calls
     ``on_start(source)`` and Stop calls ``on_stop()``; the app reports the
@@ -82,6 +88,9 @@ class MainWindow(ctk.CTkToplevel):
         )
         self._source_selector.pack(side="left")
 
+        # Push-to-talk indicator (hidden while idle)
+        self._ptt_label = ctk.CTkLabel(top, text="", font=("Segoe UI", 12, "bold"))
+
         # --- Info line: model · device · mic, plus badge slot ---
         info = ctk.CTkFrame(self, fg_color="transparent")
         info.pack(fill="x", padx=12, pady=(6, 0))
@@ -111,6 +120,23 @@ class MainWindow(ctk.CTkToplevel):
             state="disabled",
         )
         self._textbox.pack(fill="both", expand=True, padx=10, pady=(8, 5))
+
+        # --- Dictation history (push-to-talk; in memory only) ---
+        ctk.CTkLabel(
+            self,
+            text="Dictation (hold Right Ctrl)",
+            font=("Segoe UI", 11, "bold"),
+            text_color="gray",
+            anchor="w",
+        ).pack(fill="x", padx=12)
+        self._dictation_box = ctk.CTkTextbox(
+            self,
+            height=90,
+            wrap="word",
+            font=("Consolas", 12),
+            state="disabled",
+        )
+        self._dictation_box.pack(fill="x", padx=10, pady=(2, 5))
 
         # --- Bottom bar: session status + transcript controls ---
         bottom = ctk.CTkFrame(self)
@@ -203,6 +229,27 @@ class MainWindow(ctk.CTkToplevel):
                 self._badge_label.pack(side="right", padx=(6, 0))
         else:
             self._badge_label.pack_forget()
+
+    # --- Push-to-talk ---
+
+    def set_ptt_state(self, state: str) -> None:
+        """Indicator: red dot while held, "transcribing…" until text arrives."""
+        if state == PTT_RECORDING:
+            self._ptt_label.configure(text="● Dictating", text_color=_PTT_RED)
+        elif state == PTT_TRANSCRIBING:
+            self._ptt_label.configure(text="transcribing…", text_color="gray")
+        else:
+            self._ptt_label.pack_forget()
+            return
+        if not self._ptt_label.winfo_ismapped():
+            self._ptt_label.pack(side="right", padx=(10, 0))
+
+    def add_dictation(self, text: str) -> None:
+        """Append one dictation to the history (newest last)."""
+        self._dictation_box.configure(state="normal")
+        self._dictation_box.insert("end", f"[{time.strftime('%H:%M')}] {text}\n")
+        self._dictation_box.configure(state="disabled")
+        self._dictation_box.see("end")
 
     # --- Transcript ---
 

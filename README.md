@@ -17,6 +17,7 @@ No API calls, no cloud services -- everything runs on your machine.
 - **Microphone capture** -- record from your mic, or capture both sources together
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
 - **Main window** -- Start/Stop button, audio source selector, and a live transcript that fills in as you record
+- **Push-to-talk dictation** -- hold **Right Ctrl** in any application, speak, release: the text is pasted at your cursor
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
 - **Markdown output** -- date-stamped `.md` transcripts saved to your chosen directory
@@ -81,6 +82,16 @@ Closing the window hides it to the tray; recording continues. Start/Stop in the 
 
 In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech.
 
+### Push-to-talk dictation
+
+Hold **Right Ctrl** anywhere in Windows, speak, and release. Hearsay transcribes what you said and pastes it at the cursor of the focused window (Notepad, a browser text field, chat, email...), followed by a single space so consecutive dictations flow together. The half-second before you pressed the key is included, so your first word isn't clipped.
+
+- A tap shorter than 0.3 s is ignored, and pressing any other key while Right Ctrl is held (e.g. **Ctrl+C**) cancels the dictation, so normal Ctrl shortcuts keep working.
+- Pasting goes through the clipboard; your previous clipboard text is restored right afterwards (non-text clipboard content such as an image is not preserved). Nothing is pasted when nothing was heard.
+- The main window shows a red **Dictating** dot while the key is held, then "transcribing..." until the text arrives; each dictation is also listed in the window's **Dictation** history, in case it pasted into the wrong place.
+- Dictation outside a session is never written to disk. Push-to-talk currently does nothing while a recording session is running.
+- **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
+
 ## Hardware Requirements
 
 | Setup | Recommended Model | Speed |
@@ -100,6 +111,10 @@ src/hearsay/
 ├── app.py                   # Application orchestrator
 ├── config.py                # AppConfig + ConfigManager (JSON in %APPDATA%)
 ├── constants.py             # App name, model table, defaults
+├── dictation/
+│   ├── push_to_talk.py      # PttStateMachine, DictationController, DictationJob
+│   ├── hotkeys.py           # Global key listener (pynput) for Right Ctrl
+│   └── paster.py            # Clipboard save / Ctrl+V / restore paste
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
@@ -117,7 +132,7 @@ src/hearsay/
 ├── ui/
 │   ├── tray.py              # System tray icon (pystray)
 │   ├── wizard.py            # First-run setup wizard
-│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript)
+│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript, dictation)
 │   ├── about_window.py      # About dialog
 │   ├── settings_window.py   # Settings editor
 │   ├── window_icon.py       # Title-bar icon helper (Hearsay logo)
@@ -165,6 +180,7 @@ See [RELEASING.md](RELEASING.md) for instructions on creating GitHub releases wi
 - **sounddevice** -- Microphone capture
 - **customtkinter** -- Modern UI
 - **pystray + Pillow** -- System tray
+- **pynput** -- Global push-to-talk key and Ctrl+V
 - **PyInstaller + Inno Setup** -- Build and install
 
 ## Contact

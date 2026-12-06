@@ -75,7 +75,8 @@ class TranscriptionEngine:
             chunk_index: Index of this chunk (for ordering).
             vad_filter: Override the engine's Whisper VAD setting for this
                 call (None = use ``self.vad_filter``). Session utterances are
-                already cut at pauses, so they pass False.
+                already cut at pauses, so they pass False; push-to-talk
+                passes True.
 
         Returns:
             TranscriptionResult with text and segment details.

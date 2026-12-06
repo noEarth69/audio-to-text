@@ -74,5 +74,10 @@ ICON_COLOR_PROCESSING = (50, 150, 220)  # Blue
 # Transcript formatting
 PARAGRAPH_GAP_S = 2.0  # Silence gap (seconds) that triggers a paragraph break
 
+# Push-to-talk dictation
+PTT_MIN_HOLD_S = 0.3          # shorter holds (stray taps) are ignored
+PTT_MAX_CAPTURE_S = 120       # cap on buffered dictation audio (e.g. a missed key-up)
+PASTE_RESTORE_DELAY_S = 0.2   # wait after Ctrl+V before restoring the clipboard
+
 # UI
 TRANSCRIPT_POLL_MS = 250  # Poll the session's transcript queue every 250ms

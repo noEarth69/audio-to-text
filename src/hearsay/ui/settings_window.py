@@ -117,6 +117,16 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkOptionMenu(
             scroll, variable=self._mic_var, values=mic_choices, width=360
         ).pack(anchor="w", padx=15)
+        self._release_mic_var = ctk.BooleanVar(value=self._config.release_mic_when_idle)
+        ctk.CTkCheckBox(
+            scroll, text="Release mic when idle", variable=self._release_mic_var
+        ).pack(anchor="w", padx=15, pady=(8, 0))
+        ctk.CTkLabel(
+            scroll,
+            text="Open the mic only during push-to-talk or a session "
+                 "(the first word of a dictation may be clipped)",
+            font=("Segoe UI", 10), text_color="gray",
+        ).pack(anchor="w", padx=15)
 
         # ── System audio device ──
         ctk.CTkLabel(scroll, text="System Audio Device", font=("Segoe UI", 14, "bold")).pack(
@@ -224,6 +234,7 @@ class SettingsWindow(ctk.CTkToplevel):
     def _save(self) -> None:
         self._config.audio_source = self._source_var.get()
         self._config.mic_device_name = self._mic_map.get(self._mic_var.get(), "")
+        self._config.release_mic_when_idle = self._release_mic_var.get()
         self._config.loopback_device_name = self._sys_map.get(self._sys_var.get(), "")
         self._config.model_name = self._model_var.get()
         self._config.compute_type = self._compute_var.get()
