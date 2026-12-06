@@ -526,6 +526,38 @@ check(len(got_b) == before + 1, "existing subscriber keeps receiving after reope
 mic.stop()
 check(sdm.streams[-1].closed, "stop closes the stream")
 
+print("== MicService: reopen mid-session reads as alive ==")
+import threading as _th
+
+_gate = _th.Event()
+_in_resolve = _th.Event()
+
+
+def _slow_resolve(nm):
+    if nm == "Slow headset":  # the swap target blocks until the test releases it
+        _in_resolve.set()
+        _gate.wait(timeout=5)
+    return (len(nm), 16000)
+
+
+sd_swap = _FakeCallbackSD()
+mic_swap = MicService(sd_module=sd_swap, resolve_device=_slow_resolve, retry_delay_s=0.0)
+check(mic_swap.start().result(timeout=5), "swap mic opened")
+fut_swap = mic_swap.reopen("Slow headset")
+_in_resolve.wait(timeout=5)
+check(mic_swap.is_active(), "is_active stays True while reopen is swapping devices")
+_gate.set()
+check(fut_swap.result(timeout=5) and mic_swap.is_active(), "active again after the swap")
+
+sd_swap_fail = _FakeCallbackSD()
+mic_swap2 = MicService(sd_module=sd_swap_fail, resolve_device=lambda nm: (0, 16000), retry_delay_s=0.0)
+check(mic_swap2.start().result(timeout=5), "second swap mic opened")
+sd_swap_fail._fail[0] = 999  # every start after this fails
+check(mic_swap2.reopen("Gone").result(timeout=5) is False, "reopen to a dead device fails")
+check(not mic_swap2.is_active(), "failed reopen reads as inactive (so sessions fail loudly)")
+mic_swap.stop()
+mic_swap2.stop()
+
 print("== MicService: stale-device self-heal ==")
 sd_heal = _FakeCallbackSD(fail_starts=2)  # first two starts fail with -9999
 mic2 = _make_mic(sd_heal)

@@ -55,6 +55,8 @@ class HearsayApp:
         self._mic_service = MicService(self._config.mic_device_name)
         self._worker: TranscriptionWorker | None = None
         self._engine_key: tuple | None = None
+        self._model_failed = False  # last load failed; sessions are refused
+        self._quitting = False
         self._tray: SystemTrayIcon | None = None
 
         # Per-session components
@@ -149,11 +151,13 @@ class HearsayApp:
 
     def _on_model_loaded(self) -> None:
         log.info("Model ready")
+        self._model_failed = False
         if not self._recording:
             self._set_status("Ready")
 
     def _on_model_failed(self, exc: Exception) -> None:
         log.error("Model failed to load: %s", exc)
+        self._model_failed = True
         self._set_status("Model failed to load — check Settings")
         if self._tray:
             self._tray.notify(f"The transcription model failed to load: {exc}")
@@ -221,8 +225,20 @@ class HearsayApp:
         if self._recording:
             log.warning("Already recording, ignoring start request")
             return
+        if self._quitting:
+            return
         if self._worker is None:
             log.warning("Services not started (setup incomplete); ignoring start")
+            return
+        if self._model_failed:
+            # Recording now would silently drop every window — refuse loudly.
+            log.error("Refusing to start a session: the model failed to load")
+            self._set_status("Model failed to load — check Settings")
+            if self._tray:
+                self._tray.notify(
+                    "Can't start recording: the transcription model failed to "
+                    "load. Check the model settings."
+                )
             return
 
         log.info("Starting recording (source=%s)", source)
@@ -251,6 +267,7 @@ class HearsayApp:
         if self._tray:
             self._tray.set_processing()
         if self._window:
+            self._window.set_source(source)  # a tray start may pick another source
             self._window.set_recording(True)
             self._window.set_busy(True)
         self._set_status("Starting...")
@@ -410,16 +427,7 @@ class HearsayApp:
             log.warning("Transcription for the session did not finish within 120s")
 
         # 3. Drain results that arrived after polling stopped.
-        try:
-            while True:
-                result = transcript_queue.get_nowait()
-                if writer:
-                    writer.append(result)
-                for seg in result.segments:
-                    line = format_live_line(result, seg)
-                    safe_after(self._root, 0, self._append_line, line)
-        except queue.Empty:
-            pass
+        self._consume_results(transcript_queue, writer, on_main_thread=False)
 
         # 4. Finalize the transcript.
         duration = time.time() - start_time if start_time else None
@@ -452,18 +460,30 @@ class HearsayApp:
         if not self._recording:
             return
 
-        try:
-            while True:
-                result = self._transcript_queue.get_nowait()
-                if self._writer:
-                    self._writer.append(result)
-                for seg in result.segments:
-                    self._append_line(format_live_line(result, seg))
-        except queue.Empty:
-            pass
-
+        self._consume_results(self._transcript_queue, self._writer, on_main_thread=True)
         if self._recording:
             safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_transcripts)
+
+    def _consume_results(
+        self,
+        transcript_queue: queue.Queue,
+        writer: MarkdownWriter | None,
+        on_main_thread: bool,
+    ) -> None:
+        """Write every queued result to the transcript and the window."""
+        try:
+            while True:
+                result = transcript_queue.get_nowait()
+                if writer:
+                    writer.append(result)
+                for seg in result.segments:
+                    line = format_live_line(result, seg)
+                    if on_main_thread:
+                        self._append_line(line)
+                    else:
+                        safe_after(self._root, 0, self._append_line, line)
+        except queue.Empty:
+            pass
 
     # ── Window helpers (main thread) ───────────────────────────────
 
@@ -492,30 +512,32 @@ class HearsayApp:
             log.warning("Could not open directory: %s", path, exc_info=True)
 
     def _quit(self) -> None:
-        """Clean shutdown (main thread)."""
+        """Clean shutdown, started on the main thread.
+
+        The window hides at once; finishing the session (its transcription
+        drain can take minutes on CPU) and stopping the services happen on a
+        background thread so Tk never freezes, then the main loop exits.
+        """
+        if self._quitting:
+            return
+        self._quitting = True
         log.info("Shutting down %s", APP_NAME)
+        if self._window:
+            self._window.hide()
+        self._stop_recording()  # no-op when idle; queues the session's teardown
+        teardown = self._teardown_thread
 
-        # Run teardown synchronously — responsiveness doesn't matter at exit
-        if self._recording:
-            self._recording = False
-            self._session_gen += 1
-            self._teardown_recording(
-                self._recorder, self._session, self._writer,
-                self._recording_start_time, self._transcript_queue,
-            )
-            self._recorder = None
-            self._session = None
-            self._writer = None
-            self._recording_start_time = None
-        elif self._teardown_thread is not None:
-            self._teardown_thread.join(timeout=30)
-            self._teardown_thread = None
+        def shut_down() -> None:
+            if teardown is not None:
+                teardown.join(timeout=180)
+                if teardown.is_alive():
+                    log.warning("Session teardown still running at exit; abandoning it")
+            if self._worker is not None:
+                self._worker.stop()
+                self._worker.join(timeout=10)
+            self._mic_service.stop()
+            if self._tray:
+                self._tray.stop()
+            safe_after(self._root, 0, self._root.quit)
 
-        if self._worker is not None:
-            self._worker.stop()
-            self._worker.join(timeout=10)
-        self._mic_service.stop()
-
-        if self._tray:
-            self._tray.stop()
-        safe_after(self._root, 100, self._root.quit)
+        threading.Thread(target=shut_down, daemon=True, name="Shutdown").start()

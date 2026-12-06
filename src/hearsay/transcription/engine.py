@@ -115,10 +115,6 @@ class TranscriptionEngine:
             chunk_index=chunk_index,
         )
 
-    @property
-    def is_loaded(self) -> bool:
-        return self._model is not None
-
     def unload(self) -> None:
         """Free model memory."""
         self._model = None

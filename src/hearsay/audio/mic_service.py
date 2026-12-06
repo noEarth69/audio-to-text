@@ -13,6 +13,7 @@ import numpy as np
 
 from hearsay.audio.resampler import resample
 from hearsay.constants import SAMPLE_RATE
+from hearsay.utils.threading_utils import StoppableThread
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +72,47 @@ class _PreRoll:
         self._size = 0
 
 
+class _CommandThread(StoppableThread):
+    """Runs submitted callables one at a time, resolving their futures.
+
+    stop() only raises the stop flag (so in-progress retries give up); the
+    thread keeps draining commands until finish() queues the end sentinel.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name=name)
+        self._commands: queue.Queue = queue.Queue()
+
+    def submit(self, fn: Callable[[], Any]) -> Future:
+        future: Future = Future()
+        self._commands.put((fn, future))
+        return future
+
+    def finish(self) -> None:
+        self._commands.put(None)
+
+    def run(self) -> None:
+        while True:
+            item = self._commands.get()
+            if item is None:
+                break
+            fn, future = item
+            try:
+                future.set_result(fn())
+            except Exception as exc:
+                log.error("Mic service command failed", exc_info=True)
+                future.set_exception(exc)
+        # Commands that raced in behind finish() never run: resolve them as
+        # "not open" so nobody waits on them forever.
+        while True:
+            try:
+                item = self._commands.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None:
+                item[1].set_result(False)
+
+
 class MicService:
     """The app's single microphone stream.
 
@@ -110,9 +152,10 @@ class MicService:
         self._preroll = _PreRoll(int(PREROLL_S * SAMPLE_RATE))
 
         self._stream: Any = None
-        self._commands: queue.Queue = queue.Queue()
-        self._closing = threading.Event()
-        self._thread: threading.Thread | None = None
+        # True while reopen() swaps devices: subscribers stay attached and the
+        # stream is about to come back, so it must not read as dead.
+        self._swapping = False
+        self._thread: _CommandThread | None = None
 
     # ── Lifecycle ──────────────────────────────────────────────────
 
@@ -122,23 +165,23 @@ class MicService:
         Returns the open's future (True once the stream is running).
         """
         if self._thread is None:
-            self._closing.clear()  # allow a restart after stop()
-            self._thread = threading.Thread(target=self._run, daemon=True, name="MicService")
+            self._thread = _CommandThread(name="MicService")
             self._thread.start()
         return self.ensure_open()
 
     def stop(self, timeout: float = 5.0) -> None:
         """Close the stream and end the owner thread."""
-        if self._thread is None:
+        thread = self._thread
+        if thread is None:
             return
-        self._closing.set()
-        done = self._submit(self._close_stream)
-        self._commands.put(None)
+        thread.stop()  # abort any open retry in progress
+        done = thread.submit(self._close_stream)
+        thread.finish()
         try:
             done.result(timeout=timeout)
         except Exception:
             log.warning("Mic service did not close cleanly", exc_info=True)
-        self._thread.join(timeout=timeout)
+        thread.join(timeout=timeout)
         self._thread = None
 
     def ensure_open(self) -> Future:
@@ -154,8 +197,12 @@ class MicService:
         def swap() -> bool:
             if device_name is not None:
                 self._device_name = device_name
-            self._close_stream()
-            return self._open_with_retry()
+            self._swapping = True
+            try:
+                self._close_stream()
+                return self._open_with_retry()
+            finally:
+                self._swapping = False
         return self._submit(swap)
 
     @property
@@ -163,6 +210,9 @@ class MicService:
         return self._device_name
 
     def is_active(self) -> bool:
+        """True while the stream runs — or is being swapped by reopen()."""
+        if self._swapping:
+            return True
         stream = self._stream
         if stream is None:
             return False
@@ -207,33 +257,14 @@ class MicService:
     # ── Owner thread ───────────────────────────────────────────────
 
     def _submit(self, fn: Callable[[], Any]) -> Future:
-        future: Future = Future()
         if self._thread is None:
+            future: Future = Future()
             future.set_exception(RuntimeError("MicService is not started"))
             return future
-        self._commands.put((fn, future))
-        return future
+        return self._thread.submit(fn)
 
-    def _run(self) -> None:
-        while True:
-            item = self._commands.get()
-            if item is None:
-                break
-            fn, future = item
-            try:
-                future.set_result(fn())
-            except Exception as exc:
-                log.error("Mic service command failed", exc_info=True)
-                future.set_exception(exc)
-        # Commands that raced in behind stop() never run: resolve them as
-        # "not open" so nobody waits on them forever.
-        while True:
-            try:
-                item = self._commands.get_nowait()
-            except queue.Empty:
-                break
-            if item is not None:
-                item[1].set_result(False)
+    def _stopping(self) -> bool:
+        return self._thread is None or self._thread.stopped()
 
     def _sd_module(self) -> Any:
         if self._sd is None:
@@ -261,7 +292,7 @@ class MicService:
         """
         sd = self._sd_module()
         for attempt in range(1, MIC_OPEN_ATTEMPTS + 1):
-            if self._closing.is_set():
+            if self._stopping():
                 return False
             stream = None
             try:
@@ -285,7 +316,7 @@ class MicService:
                     self._close_sd_stream(stream)
                 if attempt < MIC_OPEN_ATTEMPTS:
                     self._reinitialize_sounddevice(sd)
-                    if self._closing.wait(timeout=self._retry_delay_s):
+                    if self._thread is None or self._thread.wait(timeout=self._retry_delay_s):
                         return False
         log.error("Could not open microphone stream after %d attempts", MIC_OPEN_ATTEMPTS)
         return False

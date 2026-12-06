@@ -49,7 +49,7 @@ class AudioChunk:
     """One wall-clock window of captured audio, split per source.
 
     parts maps source name ('system'/'microphone') to 16kHz mono float32
-    audio, ordered system-first so the pipeline can use the system text
+    audio, ordered system-first so the transcription worker can use the system text
     to filter microphone echo. Sources that were silent for the whole
     window are omitted.
     """
@@ -65,7 +65,7 @@ class _SourceBuffer:
     Capture callbacks append; the recorder thread cuts a window every
     CHUNK_DURATION_S. Each cut is prefixed with the previous window's
     tail (OVERLAP_DURATION_S) so words spanning a boundary transcribe
-    intact; the pipeline strips the duplicated text afterwards.
+    intact; the transcription worker strips the duplicated text afterwards.
     """
 
     def __init__(self, source: str, overlap_samples: int = _OVERLAP_SAMPLES) -> None:
@@ -252,7 +252,7 @@ class AudioRecorder(StoppableThread):
         Loopback is opened here through PyAudioWPatch; the mic comes from the
         app-lifetime MicService (sounddevice, on its own thread — the two
         libraries conflict when initialised on one thread). Nothing is mixed:
-        each source keeps its own buffer and the pipeline transcribes them
+        each source keeps its own buffer and the worker transcribes them
         separately so transcripts can label who was speaking. If one source
         fails, recording continues with the other rather than losing the
         session.

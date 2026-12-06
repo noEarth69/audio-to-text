@@ -173,6 +173,12 @@ class MainWindow(ctk.CTkToplevel):
         self._recording = recording
         self._refresh_controls()
 
+    def set_source(self, source: str) -> None:
+        """Show *source* as selected (e.g. a session started from the tray)."""
+        self._source_selector.set(
+            _SOURCE_LABELS.get(source, _SOURCE_LABELS[AUDIO_SOURCE_SYSTEM])
+        )
+
     def set_busy(self, busy: bool) -> None:
         """Disable the Start/Stop button while a session is starting/stopping."""
         self._busy = busy
