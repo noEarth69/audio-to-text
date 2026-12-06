@@ -19,10 +19,13 @@ small state machine:
 Pure apart from the default VAD: the probability function is injectable, so
 the state machine unit-tests with scripted probabilities (no ONNX runtime).
 
-Extension points for later work (not implemented here): in-progress partial
+While push-to-talk holds the mic (``set_gated``), audio is dropped: the
+dictation transcribes it instead. Speech before the dictation's first sample
+is still emitted, so nothing is lost or transcribed twice.
+
+Extension point for later work (not implemented here): in-progress partial
 snapshots would be taken from ``_frames`` on a ~1 s cadence and emitted as
-``Utterance(final=False)``; a push-to-talk gate would discard (rather than
-emit) the in-progress utterance while gated. Both go through ``_emit``.
+``Utterance(final=False)`` through ``_emit``.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ import logging
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 
@@ -46,6 +49,9 @@ from hearsay.constants import (
     VAD_ON_THRESHOLD,
     VAD_PAD_S,
 )
+
+if TYPE_CHECKING:
+    from hearsay.dictation.push_to_talk import Dictation
 
 log = logging.getLogger(__name__)
 
@@ -64,15 +70,20 @@ class Utterance:
 
     ``wall_start`` is seconds since the session started (wall clock) of the
     first sample of ``audio`` (16 kHz mono float32, padding included).
-    ``final`` is False only for in-progress partial snapshots; ``dictated``
-    marks push-to-talk audio.
+    ``final`` is False only for in-progress partial snapshots. ``dictation``
+    is set for push-to-talk audio captured during a session: it was already
+    transcribed (top priority) and its text is used as is.
     """
 
     source: str
     wall_start: float
     audio: np.ndarray
     final: bool = True
-    dictated: bool = False
+    dictation: Dictation | None = None
+
+    @property
+    def dictated(self) -> bool:
+        return self.dictation is not None
 
     @property
     def duration(self) -> float:
@@ -146,6 +157,7 @@ class UtteranceSegmenter:
         self._frames: list[_Frame] = []  # current utterance (empty = idle)
         self._last_speech = -1  # index in _frames of the last speech frame
         self._silence_run = 0
+        self._gated = False
 
     # ── public API ─────────────────────────────────────────────────
 
@@ -162,6 +174,32 @@ class UtteranceSegmenter:
     def clock(self) -> float:
         """Wall time up to which audio has been received."""
         return self._t + len(self._pending) / self._sr
+
+    @property
+    def gated(self) -> bool:
+        return self._gated
+
+    def set_gated(self, gated: bool, cutoff: float | None = None) -> None:
+        """Start or stop dropping audio while push-to-talk owns the mic.
+
+        Gating closes the in-progress utterance at ``cutoff`` (wall time of the
+        dictation's first sample; None = keep everything received): speech
+        before it is emitted as usual, audio from it onwards is discarded.
+        While gated, every frame is dropped. Ungating resumes from silence,
+        with no pre-pad taken from the gated audio.
+        """
+        if gated == self._gated:
+            return
+        self._gated = gated
+        if gated and self._frames:
+            frames = self._frames
+            if cutoff is not None:
+                frames = [f for f in frames if f.start + self._frame_s <= cutoff + 1e-9]
+            self._reset_utterance()
+            speech = [i for i, f in enumerate(frames) if f.speech]
+            if speech:
+                self._emit(frames[:speech[-1] + 1 + self._pad_frames])
+        self._ring.clear()
 
     def feed(self, samples: np.ndarray, end_time: float | None = None) -> None:
         """Push captured audio. ``end_time`` (session seconds when the block's
@@ -221,7 +259,9 @@ class UtteranceSegmenter:
     def _process(self, audio: np.ndarray) -> None:
         start = self._t
         self._t += self._frame_s
-        prob = float(self._prob(audio))
+        prob = float(self._prob(audio))  # scored even when gated: keeps VAD state in step
+        if self._gated:
+            return
         rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
 
         if not self._frames:
@@ -252,12 +292,15 @@ class UtteranceSegmenter:
         """Close the utterance after its last speech frame (+ post-pad)."""
         cut = min(len(self._frames), self._last_speech + 1 + self._pad_frames)
         utterance, rest = self._frames[:cut], self._frames[cut:]
+        self._reset_utterance()
+        self._ring.extend(rest)  # trailing silence seeds the next pre-pad
+        self._emit(utterance)
+
+    def _reset_utterance(self) -> None:
         self._frames = []
         self._last_speech = -1
         self._silence_run = 0
         self._ring.clear()
-        self._ring.extend(rest)  # trailing silence seeds the next pre-pad
-        self._emit(utterance)
 
     def _force_cut(self) -> None:
         """Split a too-long utterance at the quietest frame of its last stretch.

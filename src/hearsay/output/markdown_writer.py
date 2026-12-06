@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from hearsay.constants import PARAGRAPH_GAP_S, SOURCE_LABELS
+from hearsay.constants import DICTATED_MARKER, PARAGRAPH_GAP_S, SOURCE_LABELS
 from hearsay.output.formatter import (
     clean_transcript_text,
     make_title,
@@ -44,6 +44,7 @@ class MarkdownWriter:
         # Wall-clock end of the last written segment, for gap-based paragraph breaks
         self._last_segment_end: float | None = None
         self._last_source: str | None = None
+        self._last_dictated = False
         self._language: str = "en"
 
     @property
@@ -65,6 +66,10 @@ class MarkdownWriter:
         session-relative start). A bold source label is inserted whenever the audio source changes
         (a single-source recording therefore gets exactly one label at the
         top). Within a source, a long silence still starts a new paragraph.
+
+        A push-to-talk dictation (``result.dictated``) is its own paragraph,
+        opened with the *(dictated)* marker (after the label on a source
+        switch); speech after it starts a new paragraph too.
         """
         if not self._header_written:
             self._write_header()
@@ -76,6 +81,7 @@ class MarkdownWriter:
             return
 
         pieces: list[str] = []
+        marker = result.dictated  # once, before the dictation's first segment
 
         for seg in result.segments:
             seg_text = seg["text"].strip()
@@ -94,10 +100,15 @@ class MarkdownWriter:
                 self._last_source = source
             elif self._last_segment_end is not None:
                 gap = seg_start - self._last_segment_end
-                pieces.append("\n\n" if gap >= PARAGRAPH_GAP_S else " ")
+                new_paragraph = marker or self._last_dictated or gap >= PARAGRAPH_GAP_S
+                pieces.append("\n\n" if new_paragraph else " ")
 
+            if marker:
+                pieces.append(f"{DICTATED_MARKER} ")
+                marker = False
             pieces.append(seg_text)
             self._last_segment_end = result.window_start + seg["end"]
+            self._last_dictated = result.dictated
 
         if pieces:
             with open(self.file_path, "a", encoding="utf-8") as f:

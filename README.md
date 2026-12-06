@@ -89,7 +89,8 @@ Hold **Right Ctrl** anywhere in Windows, speak, and release. Hearsay transcribes
 - A tap shorter than 0.3 s is ignored, and pressing any other key while Right Ctrl is held (e.g. **Ctrl+C**) cancels the dictation, so normal Ctrl shortcuts keep working.
 - Pasting goes through the clipboard; your previous clipboard text is restored right afterwards (non-text clipboard content such as an image is not preserved). Nothing is pasted when nothing was heard.
 - The main window shows a red **Dictating** dot while the key is held, then "transcribing..." until the text arrives; each dictation is also listed in the window's **Dictation** history, in case it pasted into the wrong place.
-- Dictation outside a session is never written to disk. Push-to-talk currently does nothing while a recording session is running.
+- Dictation outside a session is never written to disk.
+- **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While Right Ctrl is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
 - **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
 
 ## Hardware Requirements
@@ -122,7 +123,7 @@ src/hearsay/
 ├── config.py                # AppConfig + ConfigManager (JSON in %APPDATA%)
 ├── constants.py             # App name, model table, defaults
 ├── dictation/
-│   ├── push_to_talk.py      # PttStateMachine, DictationController, DictationJob
+│   ├── push_to_talk.py      # PttStateMachine, DictationController, Dictation, DictationJob
 │   ├── hotkeys.py           # Global key listener (pynput) for Right Ctrl
 │   └── paster.py            # Clipboard save / Ctrl+V / restore paste
 ├── audio/

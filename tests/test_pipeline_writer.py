@@ -10,7 +10,9 @@ pre/post padding, 15 s force-cut at the quietest frame, blips, stream
 stalls), worker sessions (per-utterance transcription, result routing,
 close/drain, priorities, load failure, reload), the time-overlap echo guard,
 push-to-talk (key state machine, capture with pre-roll, top-priority
-dictation jobs, paste format and clipboard restore), release-mic-when-idle,
+dictation jobs, paste format and clipboard restore), dictation during a
+session (segmenter gate, recorder gating + dictation placement, worker uses
+the dictated text, *(dictated)* marker), release-mic-when-idle,
 source-label placement (switches, single-source, gap paragraphs),
 post-process label preservation, empty-session output, config beam_size
 loading, and engine beam_size passthrough.
@@ -39,6 +41,7 @@ from hearsay.dictation.push_to_talk import (
     PTT_IDLE,
     PTT_RECORDING,
     PTT_TRANSCRIBING,
+    Dictation,
     DictationController,
     DictationJob,
     PttStateMachine,
@@ -269,6 +272,46 @@ check(out_e == [] and seg_e.in_utterance and seg_e.utterance_start == 0.0,
 seg_e.flush()
 check(len(out_e) == 1 and len(out_e[0].audio) == 20 * FS, "flush emits it")
 
+print("== Segmenter: push-to-talk gate suppresses mic speech while held ==")
+SR = 16000
+
+
+def tone(seconds, amp):
+    return np.full(int(seconds * SR), amp, np.float32)
+
+
+seg_g, out_g = make_seg(energy_prob)
+seg_g.feed(tone(1.0, SPEECH_AMP))   # 0-1 s speech
+seg_g.feed(tone(1.0, 0.0))          # 1-2 s pause -> emitted
+seg_g.feed(tone(1.0, SPEECH_AMP))   # 2-3 s speech, still in progress at the press
+check(len(out_g) == 1 and seg_g.in_utterance, "earlier utterance out, next one in progress")
+seg_g.set_gated(True, cutoff=2.5)   # press at 3.0 s; the dictation owns audio from 2.5 s
+check(len(out_g) == 2 and not seg_g.in_utterance,
+      f"gate emits the in-progress speech before the cutoff ({len(out_g)})")
+if len(out_g) == 2:
+    check(1.7 < out_g[1].wall_start < 2.0,
+          f"pre-cutoff utterance keeps its pre-pad ({out_g[1].wall_start:.2f})")
+    check(out_g[1].wall_end <= 2.5 + 1e-6,
+          f"nothing at or after the cutoff is emitted ({out_g[1].wall_end:.3f})")
+seg_g.feed(tone(2.0, SPEECH_AMP))   # 3-5 s dictated speech
+seg_g.feed(tone(1.0, 0.0))          # 5-6 s pause while still held
+check(len(out_g) == 2 and not seg_g.in_utterance, "speech while gated produces nothing")
+seg_g.set_gated(False)              # release at 6.0 s
+seg_g.feed(tone(1.0, SPEECH_AMP))   # 6-7 s ordinary speech again
+seg_g.feed(tone(1.0, 0.0))
+check(len(out_g) == 3, f"speech after release is segmented again ({len(out_g)})")
+if len(out_g) == 3:
+    check(out_g[2].wall_start >= 6.0 - FRAME_S,  # the frame straddling the release
+          f"no pre-pad spliced in from the gated audio ({out_g[2].wall_start:.3f})")
+
+seg_b, out_b = make_seg(energy_prob)
+seg_b.feed(tone(1.0, 0.0))
+seg_b.feed(tone(1.0, SPEECH_AMP))   # speech starts 1.0 s; press at 2.0 s
+seg_b.set_gated(True, cutoff=1.1)   # only 0.1 s of speech before the cutoff: a blip
+check(out_b == [] and not seg_b.in_utterance, "too little pre-cutoff speech is discarded")
+seg_b.flush()
+check(out_b == [], "flush while gated emits nothing")
+
 print("== Recorder: mic utterances wait for overlapping system speech ==")
 hold = _MicHold(tolerance_s=1.0)
 m1 = Utterance(AUDIO_SOURCE_MIC, 10.0, np.zeros(32000, np.float32))  # 10-12 s
@@ -351,6 +394,37 @@ starts_e = [r.window_start for r in res_e]
 check(starts_e == [300.0, 303.5, 300.5],
       f"echo within ±1 s dropped; later repeat and short reply kept ({starts_e})")
 
+print("== Worker: a dictated utterance uses the push-to-talk text ==")
+
+
+def dictated_utt(start, seconds, text):
+    """A session utterance for a push-to-talk capture already transcribed as *text*.
+
+    Its audio is never registered with the FakeEngine, so transcribing it
+    again would raise (and drop the result).
+    """
+    dictation = Dictation(audio=new_arr(seconds), started=0.0, ended=seconds, text=text)
+    return Utterance(AUDIO_SOURCE_MIC, start, dictation.audio, dictation=dictation)
+
+
+eng_d = FakeEngine()
+said = "Please send the report by Friday."
+res_d = run_utterances(eng_d, [
+    utt(eng_d, AUDIO_SOURCE_SYSTEM, 10.0, 3.0, said),   # remote says the same words, same time
+    dictated_utt(10.2, 3.0, said),
+    dictated_utt(20.0, 1.0, None),                      # dictation failed / was empty
+])
+check(len(eng_d.vad_flags) == 1, f"only the system utterance hit the engine ({len(eng_d.vad_flags)})")
+dict_res = [r for r in res_d if r.dictated]
+check(len(dict_res) == 1, f"one dictated result; a failed dictation writes nothing ({len(dict_res)})")
+if dict_res:
+    d = dict_res[0]
+    check(d.text == said and d.window_start == 10.2, "dictated text placed at the dictation's wall start")
+    check(d.segments == [{"start": 0.0, "end": 3.0, "text": said, "source": AUDIO_SOURCE_MIC}],
+          f"one Local segment spanning the dictation, never dropped as echo ({d.segments})")
+check(not any(r.dictated for r in res_d if r.segments[0]["source"] == AUDIO_SOURCE_SYSTEM),
+      "session utterances are not marked dictated")
+
 print("== Writer: single source -> one label ==")
 eng2 = FakeEngine()
 results2 = run_utterances(eng2, [
@@ -365,6 +439,48 @@ writer2.post_process()
 content2 = writer2.file_path.read_text(encoding="utf-8")
 check(content2.count("**Remote:**") == 1, f"exactly one label ({content2.count('**Remote:**')})")
 check(content2.count("**Local:**") == 0, "no Local label")
+
+print("== Writer: *(dictated)* marker, labels and paragraphs around it ==")
+
+
+def result(source, start, end, text, dictated=False):
+    return TranscriptionResult(
+        text=text, segments=[{"start": 0.0, "end": end - start, "text": text, "source": source}],
+        language="en", language_probability=1.0, chunk_index=0, window_start=start, dictated=dictated,
+    )
+
+
+writer_d = MarkdownWriter(OUT, title="Test Dictated")
+for r in [
+    result(AUDIO_SOURCE_SYSTEM, 0.0, 3.0, "Can you send me the numbers?"),
+    result(AUDIO_SOURCE_MIC, 3.2, 4.5, "Sure, one moment."),
+    result(AUDIO_SOURCE_MIC, 4.8, 8.0, "Here are the numbers for March.", dictated=True),
+    result(AUDIO_SOURCE_MIC, 8.3, 9.5, "Did that come through?"),       # <2 s after: still its own paragraph
+    result(AUDIO_SOURCE_SYSTEM, 10.0, 12.0, "Got it, thanks."),
+    result(AUDIO_SOURCE_MIC, 12.5, 15.0, "Thanks for the call.", dictated=True),  # label, then marker
+    result(AUDIO_SOURCE_MIC, 15.2, 17.0, "Follow up next week.", dictated=True),
+]:
+    writer_d.append(r)
+writer_d.finalize(total_duration=17)
+writer_d.post_process()
+content_d = writer_d.file_path.read_text(encoding="utf-8")
+body_d = content_d.split("\n\n", 1)[1].split("\n\n---")[0]
+print("---- transcript ----")
+print(content_d)
+print("--------------------")
+check(body_d == (
+    "**Remote:** Can you send me the numbers?\n\n"
+    "**Local:** Sure, one moment.\n\n"
+    "*(dictated)* Here are the numbers for March.\n\n"
+    "Did that come through?\n\n"
+    "**Remote:** Got it, thanks.\n\n"
+    "**Local:** *(dictated)* Thanks for the call.\n\n"
+    "*(dictated)* Follow up next week."
+), "dictations are Local paragraphs marked *(dictated)*; labels intact after post-processing")
+from hearsay.output.formatter import format_live_line  # noqa: E402
+_live = result(AUDIO_SOURCE_MIC, 64.0, 66.0, "Noted.", dictated=True)
+check(format_live_line(_live, _live.segments[0]) == "[1:04] [Local] (dictated) Noted.",
+      "live transcript line marks the dictation too")
 
 print("== Writer: empty session ==")
 writer3 = MarkdownWriter(OUT, title="Test Empty")
@@ -784,6 +900,65 @@ check(len(emitted) == 2 and all(u.source == AUDIO_SOURCE_MIC for u in emitted)
 check(not fatal, "no fatal error on a user stop")
 check(mic5.is_active(), "mic stream stays open after the session ends")
 
+print("== Recorder: push-to-talk gates the mic and places the dictation ==")
+
+
+class _Player:
+    """Feeds a fake mic in real time (deadline-paced, so no drift builds up)."""
+
+    BLOCK_S = 0.05
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.next_t = time.monotonic()
+
+    def play(self, seconds, amp):
+        for _ in range(int(round(seconds / self.BLOCK_S))):
+            self.next_t += self.BLOCK_S
+            delay = self.next_t - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self.stream.feed(np.full(int(self.BLOCK_S * 16000), amp))
+
+
+got_p = []
+rec_p = rec_mod.AudioRecorder(
+    on_utterance=got_p.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
+    on_fatal=fatal.append, speech_prob_factory=lambda: energy_prob,
+)
+rec_p.start()
+_wait_subscribed(mic5)
+player = _Player(sd_rec.streams[-1])
+player.play(0.8, 0.1)                 # ordinary speech...
+player.play(0.8, 0.0)                 # ...ended by a pause
+player.play(0.8, 0.1)                 # speech running into the press
+press = time.monotonic()
+started_p = press - 0.3               # the dictation's pre-roll reaches back 0.3 s
+rec_p.gate_mic(True, started_p)
+player.play(1.0, 0.1)                 # dictated speech: must not become a Local utterance
+player.play(0.3, 0.0)
+released = time.monotonic()
+rec_p.gate_mic(False, released)
+dictation_p = Dictation(audio=np.zeros(int((released - started_p) * 16000), np.float32),
+                        started=started_p, ended=released, text="Dictated.")
+rec_p.add_dictation(dictation_p)
+player.play(0.8, 0.1)                 # ordinary speech again
+player.play(0.8, 0.0)
+check(_wait_for(lambda: len(got_p) == 4), f"4 utterances forwarded ({len(got_p)})")
+rec_p.stop()
+rec_p.join(timeout=5)
+if len(got_p) == 4:
+    first, head, dict_u, after = got_p
+    check([u.dictated for u in got_p] == [False, False, True, False],
+          "order: speech, pre-press speech, dictation, speech after release")
+    check(dict_u.dictation is dictation_p and dict_u.audio is dictation_p.audio
+          and dict_u.source == AUDIO_SOURCE_MIC, "dictated utterance carries the dictation as Local")
+    check(abs(head.wall_end - dict_u.wall_start) < 0.1,
+          f"speech before the pre-roll is kept up to where the dictation starts "
+          f"({head.wall_end:.2f} vs {dict_u.wall_start:.2f})")
+    check(after.wall_start >= dict_u.wall_end - 0.1,
+          f"ordinary speech resumes after the release ({after.wall_start:.2f} >= {dict_u.wall_end:.2f})")
+
 print("== Recorder: silent-capture warning fed by per-block RMS ==")
 saved = rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S
 rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S = 0.4, 60
@@ -1130,6 +1305,53 @@ while mic_ptt2.is_active() and time.monotonic() < deadline:
 check(not mic_ptt2.is_active(), "release-when-idle: mic closed again after the dictation")
 check(len(jobs2) == 1 and len(jobs2[0]._audio) == 8000, "captured audio after the mic opened")
 mic_ptt2.stop()
+
+print("== Push-to-talk: capture callbacks place a dictation in time ==")
+sd_cb = _FakeCallbackSD()
+mic_cb = _make_mic(sd_cb)
+sd_cb.streams[-1].feed(np.full(16000, 0.2))  # 1 s of history: a full 0.5 s pre-roll
+events_cb, jobs_cb, texts_cb = [], [], []
+clk_cb = FakeClock()
+ctl_cb = DictationController(
+    mic_cb,
+    submit_job=lambda job: (jobs_cb.append(job), events_cb.append(("job",))),
+    can_start=lambda: True,
+    on_state=lambda s: None,
+    on_text=lambda t: texts_cb.append((t, events_cb[-1][1].text if events_cb[-1][0] == "end" else "?")),
+    on_capture_start=lambda started: events_cb.append(("start", started)),
+    on_capture_end=lambda dictation: events_cb.append(("end", dictation)),
+    clock=clk_cb,
+)
+ctl_cb.key_down(True)  # pressed at t=100.0
+check(events_cb == [("start", 99.5)],
+      f"capture start reports the first pre-roll sample's time ({events_cb})")
+sd_cb.streams[-1].feed(np.full(16000, 0.9))
+clk_cb.t += 1.0
+ctl_cb.key_up(True)
+check([e[0] for e in events_cb] == ["start", "job", "end"],
+      f"the dictation job is queued before capture end is reported ({[e[0] for e in events_cb]})")
+dict_cb = events_cb[-1][1]
+check(isinstance(dict_cb, Dictation) and dict_cb.started == 99.5 and dict_cb.ended == 101.0
+      and dict_cb.audio is jobs_cb[0]._audio and dict_cb.text is None,
+      f"capture end carries the dictation: its audio, start, release time; no text yet ({dict_cb})")
+eng_cb = DictEngine()
+eng_cb.responses[id(dict_cb.audio)] = (" Ship it. ", [])
+jobs_cb[0].run(eng_cb)
+check(dict_cb.text == "Ship it." and texts_cb == [("Ship it.", "Ship it.")],
+      f"the job sets the dictation's text before on_text runs ({dict_cb.text!r}, {texts_cb})")
+
+events_cb.clear()
+ctl_cb.key_down(True)
+clk_cb.t += 0.1
+ctl_cb.key_up(True)  # stray tap
+ctl_cb.key_down(True)
+clk_cb.t += 1.0
+ctl_cb.key_down(False)  # Ctrl+C while held
+ctl_cb.key_up(True)
+check([e[0] for e in events_cb] == ["start", "end", "start", "end"]
+      and events_cb[1][1] is None and events_cb[3][1] is None and len(jobs_cb) == 1,
+      f"tap and cancel end the capture with no dictation ({events_cb})")
+mic_cb.stop()
 
 print("== Device name matching (match_device_by_name) ==")
 def _dev(name):

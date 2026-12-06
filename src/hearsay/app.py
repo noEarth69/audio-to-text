@@ -21,7 +21,7 @@ from hearsay.constants import (
 )
 from hearsay.dictation.hotkeys import PttKeyListener
 from hearsay.dictation.paster import Paster
-from hearsay.dictation.push_to_talk import DictationController
+from hearsay.dictation.push_to_talk import Dictation, DictationController
 from hearsay.output.formatter import format_live_line
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine
@@ -64,6 +64,8 @@ class HearsayApp:
         self._worker: TranscriptionWorker | None = None
         self._dictation: DictationController | None = None
         self._ptt_listener: PttKeyListener | None = None
+        # Recorder gated by the push-to-talk capture in progress (None outside a session)
+        self._ptt_recorder: AudioRecorder | None = None
         self._paster = Paster()
         self._engine_key: tuple | None = None
         self._model_failed = False  # last load failed; sessions are refused
@@ -182,6 +184,8 @@ class HearsayApp:
             can_start=self._can_dictate,
             on_state=lambda state: safe_after(self._root, 0, self._set_ptt_state, state),
             on_text=self._on_dictation_text,
+            on_capture_start=self._on_ptt_capture_start,
+            on_capture_end=self._on_ptt_capture_end,
         )
         self._ptt_listener = PttKeyListener(self._dictation)
         self._ptt_listener.start()
@@ -189,18 +193,32 @@ class HearsayApp:
     def _can_dictate(self) -> bool:
         """Key-listener thread: may a push-to-talk press start a capture?
 
-        Not during a session (dictation during sessions is not supported
-        yet), and only with a loaded model.
+        Only with a loaded model; during a session too.
         """
         worker = self._worker
-        return (not self._recording and not self._quitting
-                and worker is not None and worker.loaded)
+        return not self._quitting and worker is not None and worker.loaded
+
+    def _on_ptt_capture_start(self, started_at: float) -> None:
+        """Key-listener thread: during a session, gate its mic segmenter so the
+        dictated speech is not also transcribed as ordinary Local speech."""
+        recorder = self._recorder if self._recording else None
+        self._ptt_recorder = recorder  # the same recorder gets the release
+        if recorder is not None:
+            recorder.gate_mic(True, started_at)
+
+    def _on_ptt_capture_end(self, dictation: Dictation | None) -> None:
+        """Key-listener thread: ungate, and put a submitted dictation into the
+        session's transcript (as Local, marked dictated). Outside a session a
+        dictation is never written to disk."""
+        recorder, self._ptt_recorder = self._ptt_recorder, None
+        if recorder is None:
+            return
+        recorder.gate_mic(False, dictation.ended if dictation else time.monotonic())
+        if dictation is not None:
+            recorder.add_dictation(dictation)
 
     def _on_dictation_text(self, text: str) -> None:
-        """Worker thread: paste the dictation and list it in the history.
-
-        Standalone dictation is never written to disk.
-        """
+        """Worker thread: paste the dictation and list it in the history."""
         self._paster.paste_async(text)
         safe_after(self._root, 0, self._add_dictation, text)
 

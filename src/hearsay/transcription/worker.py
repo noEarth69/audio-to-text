@@ -249,6 +249,9 @@ class WorkerSession:
 
     def _process_utterance(self, engine: Any, utterance: Utterance, index: int) -> None:
         """Transcribe one utterance and enqueue a source-tagged result."""
+        if utterance.dictation is not None:
+            self._place_dictation(utterance, index)
+            return
         try:
             t0 = time.perf_counter()
             # Already cut at pauses by the segmenter: Whisper's own VAD would
@@ -290,10 +293,32 @@ class WorkerSession:
                 language_probability=result.language_probability,
                 chunk_index=index,
                 window_start=utterance.wall_start,
-                dictated=utterance.dictated,
             ))
         except Exception:
             log.error("Transcription failed for utterance %d", index, exc_info=True)
+
+    def _place_dictation(self, utterance: Utterance, index: int) -> None:
+        """Put a push-to-talk dictation into the session's results.
+
+        It was transcribed once already, by its top-priority DictationJob —
+        queued before this job, so its text is final here. Never echo-checked:
+        the user chose to dictate it.
+        """
+        text = (utterance.dictation.text or "").strip()
+        if not text:
+            log.info("Dictation %d produced no text; nothing to place", index)
+            return
+        log.info("Dictation %d placed at %.1fs (%d chars)", index, utterance.wall_start, len(text))
+        self._result_queue.put(TranscriptionResult(
+            text=text,
+            segments=[{"start": 0.0, "end": utterance.duration, "text": text,
+                       "source": utterance.source}],
+            language="",
+            language_probability=0.0,
+            chunk_index=index,
+            window_start=utterance.wall_start,
+            dictated=True,
+        ))
 
     def _remember_system(self, utterance: Utterance, text: str) -> None:
         words = self._normalized_words(text)

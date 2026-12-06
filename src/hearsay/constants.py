@@ -77,6 +77,7 @@ ICON_COLOR_RECORDING = (220, 50, 50)    # Red
 ICON_COLOR_PROCESSING = (50, 150, 220)  # Blue
 
 # Transcript formatting
+DICTATED_MARKER = "*(dictated)*"  # opens a push-to-talk dictation's paragraph in a transcript
 PARAGRAPH_GAP_S = 2.0  # Silence gap (seconds) that triggers a paragraph break
 
 # Push-to-talk dictation

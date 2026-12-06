@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable
 
 import numpy as np
@@ -93,6 +94,24 @@ class PttStateMachine:
             self._state = self.IDLE
 
 
+@dataclass
+class Dictation:
+    """One submitted push-to-talk capture.
+
+    ``started`` / ``ended`` are clock (monotonic) seconds of the first
+    captured sample (pre-roll included) and of the key release. ``text`` is
+    set on the worker thread when its DictationJob finishes — None until then,
+    and stays None if transcription failed, was dropped, or heard nothing.
+    Because the job runs at push-to-talk priority, ``text`` is final before
+    any later-queued session job reads it.
+    """
+
+    audio: np.ndarray
+    started: float
+    ended: float
+    text: str | None = None
+
+
 class DictationJob:
     """Transcribe one push-to-talk capture (top worker priority, VAD on).
 
@@ -138,7 +157,13 @@ class DictationController:
         on_state: Called with PTT_IDLE / PTT_RECORDING / PTT_TRANSCRIBING
             whenever the indicator should change (any thread).
         on_text: Called with non-empty dictated text (worker thread).
-        clock: Time source for the state machine.
+        on_capture_start: Called with the clock time of the capture's first
+            sample (pre-roll included) when a press starts capturing — a
+            running session gates its mic segmenter from that time.
+        on_capture_end: Called when capturing stops, with the submitted
+            ``Dictation`` (after its job is queued), or None for a tap, a
+            cancel, or a capture with no audio.
+        clock: Time source for the state machine and capture times.
 
     ``key_down``/``key_up`` must be called from one thread (the key
     listener's) and return quickly — a slow low-level keyboard hook delays
@@ -152,6 +177,8 @@ class DictationController:
         can_start: Callable[[], bool],
         on_state: Callable[[str], None],
         on_text: Callable[[str], None],
+        on_capture_start: Callable[[float], None] | None = None,
+        on_capture_end: Callable[[Dictation | None], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._mic = mic_service
@@ -159,6 +186,10 @@ class DictationController:
         self._can_start = can_start
         self._on_state = on_state
         self._on_text = on_text
+        self._on_capture_start = on_capture_start
+        self._on_capture_end = on_capture_end
+        self._clock = clock
+        self._started_at = 0.0
         self._machine = PttStateMachine(
             on_start=self._start, on_cancel=self._cancel, on_submit=self._submit, clock=clock,
         )
@@ -197,27 +228,39 @@ class DictationController:
             self._capturing = True
         # Subscribe first so the pre-roll is grabbed before anything else;
         # acquire() opens the mic if it was released while idle.
+        now = self._clock()
         self._token = self._mic.subscribe(self._on_frames, include_preroll=True)
+        with self._lock:
+            preroll = self._captured  # delivered synchronously by subscribe()
+        self._started_at = now - preroll / SAMPLE_RATE
         self._mic.acquire()
         self._emit_state()
+        self._notify(self._on_capture_start, self._started_at)
 
     def _cancel(self) -> None:
         if self._finish_capture() is not None:
             log.info("Push-to-talk cancelled")
+            self._notify(self._on_capture_end, None)
         self._emit_state()
 
     def _submit(self) -> None:
+        ended = self._clock()
         audio = self._finish_capture()
         if audio is None:
             return  # press was ignored (can_start was False)
         if not len(audio):
             log.warning("Push-to-talk captured no audio (is the microphone open?)")
+            self._notify(self._on_capture_end, None)
             self._emit_state()
             return
+        dictation = Dictation(audio=audio, started=self._started_at, ended=ended)
         with self._lock:
             self._pending += 1
         self._emit_state()
-        self._submit_job(DictationJob(audio, self._job_done))
+        # Queue the job before reporting the dictation: a session job placing
+        # it is then queued after it, so it runs after the text is set.
+        self._submit_job(DictationJob(audio, lambda text: self._job_done(dictation, text)))
+        self._notify(self._on_capture_end, dictation)
 
     # -- capture --------------------------------------------------------------
 
@@ -245,7 +288,8 @@ class DictationController:
             return np.empty(0, dtype=np.float32)
         return np.concatenate(frames).astype(np.float32, copy=False)
 
-    def _job_done(self, text: str | None) -> None:
+    def _job_done(self, dictation: Dictation, text: str | None) -> None:
+        dictation.text = text
         with self._lock:
             self._pending = max(0, self._pending - 1)
         self._emit_state()
@@ -254,6 +298,15 @@ class DictationController:
                 self._on_text(text)
             except Exception:
                 log.error("Dictation text handler failed", exc_info=True)
+
+    @staticmethod
+    def _notify(callback: Callable[..., None] | None, *args: Any) -> None:
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except Exception:
+            log.error("Push-to-talk capture handler failed", exc_info=True)
 
     def _emit_state(self) -> None:
         with self._lock:
