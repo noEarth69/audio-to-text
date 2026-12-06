@@ -7,7 +7,7 @@ APP_AUTHOR = "Hearsay"
 # Audio settings
 SAMPLE_RATE = 16000  # Whisper expects 16kHz
 CHANNELS = 1  # Whisper expects mono
-CHUNK_DURATION_S = 30  # Whisper's native context window
+CHUNK_DURATION_S = 8  # window length; shorter = lower latency, less context for Whisper
 OVERLAP_DURATION_S = 1  # Overlap between chunks to prevent word splitting
 AUDIO_DTYPE = "float32"
 
