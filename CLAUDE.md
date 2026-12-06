@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Project guide for AI-assisted development sessions. This file is the durable, portable project memory — update it when workflows or architecture change. **This repo is private, but treat it as if it could become public: never put personal information, machine-specific paths, or incident details in this file or any committed file.**
+Project guide for AI-assisted development sessions. This file is the durable, portable project memory — update it when workflows or architecture change. **This repo is public: never put personal information, machine-specific paths, or incident details in this file or any committed file.**
 
 Hearsay is a Windows tray app: WASAPI loopback + microphone capture → faster-whisper (fully local) → source-labeled markdown transcripts.
 
