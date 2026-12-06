@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from hearsay.constants import DEFAULT_BEAM_SIZE
 from hearsay.utils.paths import get_models_dir
 
 log = logging.getLogger(__name__)
@@ -36,12 +37,16 @@ class TranscriptionEngine:
         compute_type: str = "int8",
         language: str = "en",
         vad_filter: bool = True,
+        beam_size: int = DEFAULT_BEAM_SIZE,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
         self.language = language
         self.vad_filter = vad_filter
+        # Read on every transcribe() call, so assigning a new value takes
+        # effect on the next job without reloading the model.
+        self.beam_size = beam_size
         self._model = None
 
     def load(self) -> None:
@@ -86,7 +91,10 @@ class TranscriptionEngine:
 
         segments_iter, info = self._model.transcribe(
             audio,
-            beam_size=5,
+            beam_size=max(1, int(self.beam_size)),
+            # Each job is independent audio; carrying the previous text
+            # forward only invites repetition loops across utterances.
+            condition_on_previous_text=False,
             language=self.language if self.language else None,
             vad_filter=self.vad_filter if vad_filter is None else vad_filter,
             vad_parameters={"min_silence_duration_ms": 500},

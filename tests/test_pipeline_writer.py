@@ -12,7 +12,8 @@ close/drain, priorities, load failure, reload), the time-overlap echo guard,
 push-to-talk (key state machine, capture with pre-roll, top-priority
 dictation jobs, paste format and clipboard restore), release-mic-when-idle,
 source-label placement (switches, single-source, gap paragraphs),
-post-process label preservation, and empty-session output.
+post-process label preservation, empty-session output, config beam_size
+loading, and engine beam_size passthrough.
 """
 import queue
 import re
@@ -1142,6 +1143,46 @@ check(
     match_device_by_name("Microphone (HD Pro Webcam C920) 2- ", _devs) is not None,
     "tolerant match survives library-to-library name drift",
 )
+
+print("== Config: beam_size (backward-compatible load) ==")
+import json as _json
+from hearsay.config import ConfigManager
+from hearsay.constants import DEFAULT_BEAM_SIZE
+from hearsay.transcription.engine import TranscriptionEngine
+
+_cfg_path = OUT / "config_legacy.json"
+_cfg_path.write_text(_json.dumps({"setup_complete": True, "model_name": "small.en"}), encoding="utf-8")
+_cm = ConfigManager(path=_cfg_path)
+check(_cm.config.setup_complete and _cm.config.model_name == "small.en", "legacy config fields load")
+check(_cm.config.beam_size == DEFAULT_BEAM_SIZE, "config without beam_size gets the default")
+_cm.config.beam_size = 1
+_cm.save()
+check(ConfigManager(path=_cfg_path).config.beam_size == 1, "beam_size round-trips through save/load")
+for _bad in (0, -3, "5", True, None):
+    _cfg_path.write_text(_json.dumps({"beam_size": _bad}), encoding="utf-8")
+    check(ConfigManager(path=_cfg_path).config.beam_size == DEFAULT_BEAM_SIZE,
+          f"invalid beam_size {_bad!r} falls back to the default")
+
+print("== Engine: beam_size / condition_on_previous_text passthrough ==")
+class _FakeWhisperModel:
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, audio, **kwargs):
+        self.calls.append(kwargs)
+        info = type("Info", (), {"language": "en", "language_probability": 1.0})()
+        return iter([]), info
+
+_eng = TranscriptionEngine(beam_size=3)
+_eng._model = _FakeWhisperModel()
+_eng.transcribe(np.zeros(16000, dtype=np.float32))
+check(_eng._model.calls[-1]["beam_size"] == 3, "engine passes its beam_size to faster-whisper")
+check(_eng._model.calls[-1]["condition_on_previous_text"] is False,
+      "engine disables condition_on_previous_text")
+_eng.beam_size = 1  # what Settings does to a running engine
+_eng.transcribe(np.zeros(16000, dtype=np.float32))
+check(_eng._model.calls[-1]["beam_size"] == 1, "changed beam_size applies to the next job without reload")
+check(TranscriptionEngine().beam_size == DEFAULT_BEAM_SIZE, "engine default beam_size is DEFAULT_BEAM_SIZE")
 
 print()
 if FAILURES:
