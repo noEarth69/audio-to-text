@@ -71,6 +71,9 @@ class MarkdownWriter:
         opened with the *(dictated)* marker (after the label on a source
         switch); speech after it starts a new paragraph too.
         """
+        if result.is_partial:
+            return  # in-progress text is display-only; its final follows
+
         if not self._header_written:
             self._write_header()
 

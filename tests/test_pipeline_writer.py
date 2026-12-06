@@ -272,6 +272,36 @@ check(out_e == [] and seg_e.in_utterance and seg_e.utterance_start == 0.0,
 seg_e.flush()
 check(len(out_e) == 1 and len(out_e[0].audio) == 20 * FS, "flush emits it")
 
+print("== Segmenter: partial snapshots about every 1 s, only when enabled ==")
+# 3.84 s of speech starting at 0.64 s, then silence that ends the utterance.
+probs_p = [0.0] * 20 + [0.9] * 120 + [0.0] * 30
+seg_p, out_p = make_seg(Scripted(probs_p), partial_interval_s=1.0)
+seg_p.feed(np.zeros(len(probs_p) * FS, np.float32))
+partials_p = [o for o in out_p if not o.final]
+finals_p = [o for o in out_p if o.final]
+check(len(finals_p) == 1 and out_p[-1].final, "the utterance still ends with one final")
+check(len(partials_p) == 3, f"a partial for each full second of speech ({len(partials_p)})")
+ends_p = [round(p.wall_end, 2) for p in partials_p]
+gaps_p = [round(b - a, 2) for a, b in zip(ends_p, ends_p[1:])]
+check(all(0.95 <= g <= 1.05 for g in gaps_p), f"partials ~1 s apart ({ends_p})")
+check(all(p.wall_start == finals_p[0].wall_start and p.source == AUDIO_SOURCE_MIC
+          for p in partials_p),
+      "each partial snapshots the in-progress utterance from its start")
+check(all(p.wall_end <= finals_p[0].wall_end for p in partials_p),
+      "partials never run past the final utterance")
+
+seg_q, out_q = make_seg(Scripted(probs_p))
+seg_q.feed(np.zeros(len(probs_p) * FS, np.float32))
+check(len(out_q) == 1 and out_q[0].final, "no partials when partials are disabled (default)")
+
+# Speech then a long pause before the end: no repeat partial for silence alone.
+probs_r = [0.9] * 40 + [0.0] * 18
+seg_r, out_r = make_seg(Scripted(probs_r), partial_interval_s=1.0, min_silence_s=2.0)
+seg_r.feed(np.zeros(len(probs_r) * FS, np.float32))
+seg_r.feed(np.zeros(40 * FS, np.float32))  # Scripted returns 0.0 once exhausted
+part_r = [o for o in out_r if not o.final]
+check(len(part_r) == 1, f"no new partial while only silence was added ({len(part_r)})")
+
 print("== Segmenter: push-to-talk gate suppresses mic speech while held ==")
 SR = 16000
 
@@ -932,6 +962,7 @@ check(not mic5._subscribers, "recorder unsubscribed on stop")
 check(len(emitted) == 2 and all(u.source == AUDIO_SOURCE_MIC for u in emitted)
       and len(emitted[1].audio) >= 24000,
       f"in-progress utterance flushed on stop ({[round(u.duration, 2) for u in emitted]})")
+check(all(u.final for u in emitted), "Mic-only session emits no partials")
 check(not fatal, "no fatal error on a user stop")
 check(mic5.is_active(), "mic stream stays open after the session ends")
 
@@ -1228,6 +1259,107 @@ check(eng9.calls[0][1] is True and eng9.calls[1][1] is False,
 check(dictated == ["Dictated text."], f"dictation result is the stripped text ({dictated})")
 worker9.stop()
 worker9.join(timeout=5)
+
+print("== Worker: partials wait behind finals, latest-only per source ==")
+
+
+def part(engine, source, start, seconds, text):
+    u = utt(engine, source, start, seconds, text)
+    u.final = False
+    return u
+
+
+def held_session(engine):
+    """A worker held on a blocking job, plus a fresh session and its queue."""
+    worker = TranscriptionWorker(engine)
+    worker.start()
+    blocker = BlockingJob()
+    worker.submit(blocker)
+    check(blocker.started.wait(timeout=5), "worker held on a blocking job")
+    q = queue.Queue()
+    return worker, blocker, worker.open_session(q), q
+
+
+eng10 = DictEngine()
+worker10, blocker10, sess10, q10 = held_session(eng10)
+sess10.submit_utterance(part(eng10, AUDIO_SOURCE_MIC, 5.0, 1.0, "Mic partial one"))
+sess10.submit_utterance(part(eng10, AUDIO_SOURCE_MIC, 5.0, 2.0, "Mic partial two"))
+sess10.submit_utterance(utt(eng10, AUDIO_SOURCE_SYSTEM, 0.0, 3.0, "System final."))
+blocker10.release.set()
+res10 = [q10.get(timeout=5), q10.get(timeout=5)]
+check(sess10.close(timeout=5), "session drained")
+check([c[0] for c in eng10.calls] == ["System final.", "Mic partial two"],
+      f"the queued final ran first; only the latest mic partial ran ({[c[0] for c in eng10.calls]})")
+check([(r.text, r.is_partial, r.source) for r in res10]
+      == [("System final.", False, AUDIO_SOURCE_SYSTEM), ("Mic partial two", True, AUDIO_SOURCE_MIC)],
+      f"final then partial result, each tagged with its source "
+      f"({[(r.text, r.is_partial, r.source) for r in res10]})")
+check(res10[-1].window_start == 5.0 and res10[-1].segments[0]["source"] == AUDIO_SOURCE_MIC,
+      "partial result carries its wall start and source-tagged segments")
+worker10.stop()
+worker10.join(timeout=5)
+
+print("== Worker: a partial superseded by its source's final is dropped ==")
+eng11 = DictEngine()
+worker11, blocker11, sess11, q11 = held_session(eng11)
+sess11.submit_utterance(part(eng11, AUDIO_SOURCE_SYSTEM, 0.0, 1.0, "Stale partial"))
+sess11.submit_utterance(utt(eng11, AUDIO_SOURCE_SYSTEM, 0.0, 2.0, "Final text."))
+blocker11.release.set()
+sess11.submit_utterance(part(eng11, AUDIO_SOURCE_SYSTEM, 3.0, 1.0, "Next partial"))
+check(q11.get(timeout=5).text == "Final text.", "final delivered")
+check(q11.get(timeout=5).text == "Next partial", "a partial submitted after the final still runs")
+check(sess11.close(timeout=5), "session drained")
+check([c[0] for c in eng11.calls] == ["Final text.", "Next partial"],
+      f"stale partial never transcribed ({[c[0] for c in eng11.calls]})")
+
+print("== Worker: partials still queued when the session closes are skipped ==")
+eng13 = DictEngine()
+worker13, blocker13, sess13, q13 = held_session(eng13)
+sess13.submit_utterance(part(eng13, AUDIO_SOURCE_SYSTEM, 0.0, 1.0, "Late partial"))
+closed13 = []
+closer13 = threading.Thread(target=lambda: closed13.append(sess13.close(timeout=5)))
+closer13.start()
+time.sleep(0.1)
+blocker13.release.set()
+closer13.join(timeout=5)
+check(closed13 == [True] and eng13.calls == [] and drain(q13) == [],
+      f"closing skips a queued partial ({closed13}, {eng13.calls})")
+worker13.stop()
+worker13.join(timeout=5)
+worker11.stop()
+worker11.join(timeout=5)
+
+print("== Worker: an empty final clears its source's shown partial ==")
+eng12 = DictEngine()
+worker12 = TranscriptionWorker(eng12)
+worker12.start()
+q12 = queue.Queue()
+sess12 = worker12.open_session(q12)
+sess12.submit_utterance(part(eng12, AUDIO_SOURCE_MIC, 1.0, 1.0, "Echo partial"))
+first12 = q12.get(timeout=5)
+check(first12.is_partial and first12.text == "Echo partial", "partial shown first")
+sess12.submit_utterance(utt(eng12, AUDIO_SOURCE_MIC, 1.0, 2.0, "", segments=[]))
+sess12.submit_utterance(utt(eng12, AUDIO_SOURCE_SYSTEM, 9.0, 1.0, "", segments=[]))
+check(sess12.close(timeout=5), "session drained")
+res12 = drain(q12)
+check([(r.text, r.is_partial, r.source) for r in res12] == [("", True, AUDIO_SOURCE_MIC)],
+      f"empty mic final clears the mic partial; empty system final with no partial "
+      f"shown emits nothing ({[(r.text, r.is_partial, r.source) for r in res12]})")
+worker12.stop()
+worker12.join(timeout=5)
+
+print("== Writer: partials never reach the markdown file ==")
+w_p = MarkdownWriter(OUT, title="Partials")
+w_p.append(TranscriptionResult(
+    text="Greyed words", segments=[{"start": 0.0, "end": 1.0, "text": "Greyed words",
+                                    "source": AUDIO_SOURCE_SYSTEM}],
+    language="en", language_probability=0.9, chunk_index=0, is_partial=True,
+    source=AUDIO_SOURCE_SYSTEM))
+w_p.append(result(AUDIO_SOURCE_SYSTEM, 0.0, 1.0, "Final words."))
+w_p.finalize()
+md_p = w_p.file_path.read_text(encoding="utf-8")
+check("Greyed words" not in md_p and "Final words." in md_p,
+      "partial text absent, final text written")
 
 dropped_texts = []
 DictationJob(new_arr(), dropped_texts.append).dropped()

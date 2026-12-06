@@ -24,7 +24,7 @@ from hearsay.dictation.paster import Paster
 from hearsay.dictation.push_to_talk import Dictation, DictationController
 from hearsay.output.formatter import format_live_line
 from hearsay.output.markdown_writer import MarkdownWriter
-from hearsay.transcription.engine import TranscriptionEngine
+from hearsay.transcription.engine import TranscriptionEngine, TranscriptionResult
 from hearsay.transcription.worker import TranscriptionWorker, WorkerSession
 from hearsay.ui.about_window import AboutWindow
 from hearsay.ui.main_window import MainWindow
@@ -549,6 +549,7 @@ class HearsayApp:
 
     def _finish_teardown_ui(self, end_time: str, final_status: str) -> None:
         if self._window:
+            self._window.clear_partials()
             self._window.append_separator(end_time)
         if not self._recording:
             self._set_status(final_status)
@@ -568,18 +569,17 @@ class HearsayApp:
         writer: MarkdownWriter | None,
         on_main_thread: bool,
     ) -> None:
-        """Write every queued result to the transcript and the window."""
+        """Write every queued final to the transcript; show every result in
+        the window (partials only there, greyed, until their final replaces them)."""
         try:
             while True:
                 result = transcript_queue.get_nowait()
-                if writer:
+                if writer and not result.is_partial:
                     writer.append(result)
-                for seg in result.segments:
-                    line = format_live_line(result, seg)
-                    if on_main_thread:
-                        self._append_line(line)
-                    else:
-                        safe_after(self._root, 0, self._append_line, line)
+                if on_main_thread:
+                    self._show_result(result)
+                else:
+                    safe_after(self._root, 0, self._show_result, result)
         except queue.Empty:
             pass
 
@@ -589,9 +589,20 @@ class HearsayApp:
         if self._window:
             self._window.set_status(text)
 
-    def _append_line(self, line: str) -> None:
-        if self._window:
-            self._window.append_text(line)
+    def _show_result(self, result: TranscriptionResult) -> None:
+        if not self._window:
+            return
+        if result.is_partial:
+            line = ""
+            if result.segments:
+                first = result.segments[0]
+                line = format_live_line(result, {**first, "text": result.text})
+            self._window.set_partial(result.source, line)
+            return
+        if result.source:
+            self._window.set_partial(result.source, "")  # the final replaces it
+        for seg in result.segments:
+            self._window.append_text(format_live_line(result, seg))
 
     def request_show_window(self) -> None:
         """Show the main window; safe from any thread (a second launch calls this)."""

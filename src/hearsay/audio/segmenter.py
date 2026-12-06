@@ -23,9 +23,11 @@ While push-to-talk holds the mic (``set_gated``), audio is dropped: the
 dictation transcribes it instead. Speech before the dictation's first sample
 is still emitted, so nothing is lost or transcribed twice.
 
-Extension point for later work (not implemented here): in-progress partial
-snapshots would be taken from ``_frames`` on a ~1 s cadence and emitted as
-``Utterance(final=False)`` through ``_emit``.
+With ``partial_interval_s`` set (Both mode only), the segmenter also emits
+in-progress snapshots as ``Utterance(final=False)``: about every interval of
+speech, the utterance so far (from its pre-pad up to the current frame),
+taken on a speech frame so trailing silence never repeats one. The final
+utterance follows as usual; partials are display-only.
 """
 
 from __future__ import annotations
@@ -113,6 +115,8 @@ class UtteranceSegmenter:
             [0, 1]. Stateful VADs are fine: frames arrive strictly in order.
             Defaults to a fresh Silero VAD (``SileroSpeechProb``).
         start_time: Wall-clock time (session seconds) of the first sample.
+        partial_interval_s: Emit an in-progress ``Utterance(final=False)``
+            about this often while speech continues. None (default) = never.
     """
 
     def __init__(
@@ -128,6 +132,7 @@ class UtteranceSegmenter:
         min_speech_s: float = VAD_MIN_SPEECH_S,
         max_utterance_s: float = VAD_MAX_UTTERANCE_S,
         force_cut_window_s: float = VAD_FORCE_CUT_WINDOW_S,
+        partial_interval_s: float | None = None,
         sample_rate: int = SAMPLE_RATE,
         frame_samples: int = VAD_FRAME_SAMPLES,
     ) -> None:
@@ -158,6 +163,9 @@ class UtteranceSegmenter:
         self._last_speech = -1  # index in _frames of the last speech frame
         self._silence_run = 0
         self._gated = False
+
+        self._partial_interval = partial_interval_s
+        self._partial_due = math.inf  # wall time the next partial is due
 
     # ── public API ─────────────────────────────────────────────────
 
@@ -269,6 +277,7 @@ class UtteranceSegmenter:
             self._frames.append(_Frame(audio, start, rms, True))
             self._last_speech = len(self._frames) - 1
             self._silence_run = 0
+            self._arm_partial(start)
             return
 
         speech = prob >= self._off
@@ -283,6 +292,9 @@ class UtteranceSegmenter:
             self._end_utterance()
         elif len(self._frames) >= self._max_frames:
             self._force_cut()
+        elif speech and self._t >= self._partial_due - 1e-9:
+            self._partial_due = self._t + self._partial_interval
+            self._emit(self._frames, final=False)
 
     def _end_utterance(self) -> None:
         """Close the utterance after its last speech frame (+ post-pad)."""
@@ -297,6 +309,12 @@ class UtteranceSegmenter:
         self._last_speech = -1
         self._silence_run = 0
         self._ring.clear()
+        self._partial_due = math.inf
+
+    def _arm_partial(self, speech_start: float) -> None:
+        """Schedule the first partial of an utterance whose speech began at *speech_start*."""
+        if self._partial_interval is not None:
+            self._partial_due = speech_start + self._partial_interval
 
     def _force_cut(self) -> None:
         """Split a too-long utterance at the quietest frame of its last stretch.
@@ -312,15 +330,17 @@ class UtteranceSegmenter:
         speech_idx = [i for i, f in enumerate(tail) if f.speech]
         self._last_speech = speech_idx[-1] if speech_idx else -1
         self._silence_run = len(tail) - 1 - self._last_speech
+        self._arm_partial(tail[0].start)
         self._emit(head)
 
-    def _emit(self, frames: list[_Frame]) -> None:
+    def _emit(self, frames: list[_Frame], final: bool = True) -> None:
         if sum(f.speech for f in frames) < self._min_speech_frames:
             return
         utterance = Utterance(
             source=self.source,
             wall_start=frames[0].start,
             audio=np.concatenate([f.audio for f in frames]),
+            final=final,
         )
         try:
             self._on_utterance(utterance)

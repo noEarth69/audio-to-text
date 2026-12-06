@@ -7,9 +7,14 @@ priority run FIFO. A job may also define ``dropped()``, called instead of
 ``run`` when the job can't run (no engine loaded, worker stopping).
 
 Recording sessions talk to the worker through a ``WorkerSession``: it
-submits the recorder's utterances as FINAL-priority jobs (FIFO), keeps the
-recent system text its time-overlap echo guard needs, and delivers
+submits the recorder's final utterances as FINAL-priority jobs (FIFO), keeps
+the recent system text its time-overlap echo guard needs, and delivers
 source-tagged ``TranscriptionResult``s only to that session's result queue.
+
+In-progress partial utterances (Both mode) never delay finals: each source
+keeps only its latest partial, run by at most one PARTIAL-priority job, so it
+waits while any final is queued; a partial whose source has had a final
+submitted since is stale and dropped without transcribing.
 """
 
 from __future__ import annotations
@@ -211,21 +216,40 @@ class WorkerSession:
         self._pending = 0
         self._submitted = 0
         self._closed = False
+        # Partials, per source: the latest one not yet run, the count of
+        # finals submitted (a partial taken before a later final is stale),
+        # and whether a partial is on screen (an empty final must clear it).
+        self._latest_partial: dict[str, tuple[Utterance, int]] = {}
+        self._finals_by_source: dict[str, int] = {}
+        self._partial_shown: set[str] = set()
 
     def submit_utterance(self, utterance: Utterance) -> None:
         """Queue one utterance for transcription. Safe from any thread.
 
-        Utterances run FIFO, so a system utterance submitted before a mic
-        utterance is transcribed (and visible to the echo guard) first.
+        Final utterances run FIFO, so a system utterance submitted before a
+        mic utterance is transcribed (and visible to the echo guard) first.
+        A partial (``final=False``) replaces any partial of its source still
+        waiting, and runs only when no final is queued.
         """
+        source = utterance.source
         with self._cond:
             if self._closed:
-                log.warning("Session closed; ignoring a %s utterance", utterance.source)
+                if utterance.final:
+                    log.warning("Session closed; ignoring a %s utterance", source)
                 return
-            self._pending += 1
-            index = self._submitted
-            self._submitted += 1
-        self._worker.submit(_UtteranceJob(self, utterance, index))
+            if not utterance.final:
+                queued = source in self._latest_partial
+                self._latest_partial[source] = (utterance, self._finals_by_source.get(source, 0))
+                if queued:
+                    return  # the waiting job will pick up this newer partial
+                self._pending += 1
+                job: Job = _PartialJob(self, source)
+            else:
+                self._finals_by_source[source] = self._finals_by_source.get(source, 0) + 1
+                self._pending += 1
+                job = _UtteranceJob(self, utterance, self._submitted)
+                self._submitted += 1
+        self._worker.submit(job)
 
     def close(self, timeout: float = 60.0) -> bool:
         """Stop accepting work and wait for this session's queued and in-flight
@@ -247,17 +271,54 @@ class WorkerSession:
 
     # -- utterance processing -----------------------------------------------
 
+    def _process_partial(self, engine: Any, source: str) -> None:
+        """Transcribe *source*'s latest partial unless a final superseded it."""
+        with self._cond:
+            utterance, finals_seen = self._latest_partial.pop(source)
+            if self._closed or self._finals_by_source.get(source, 0) != finals_seen:
+                return
+        result = engine.transcribe(utterance.audio, vad_filter=False)
+        segments = [{**seg, "source": source} for seg in result.segments if seg["text"].strip()]
+        with self._cond:
+            if self._finals_by_source.get(source, 0) != finals_seen:
+                return  # a final arrived while this ran; it supersedes the partial
+        if not segments:
+            return
+        text = " ".join(s["text"].strip() for s in segments)
+        log.debug("Partial (%s, %.1fs audio): %s", source, utterance.duration, text[:80])
+        self._partial_shown.add(source)
+        self._result_queue.put(TranscriptionResult(
+            text=text,
+            segments=segments,
+            language=result.language or "en",
+            language_probability=result.language_probability,
+            chunk_index=-1,
+            window_start=utterance.wall_start,
+            is_partial=True,
+            source=source,
+        ))
+
+    def _clear_partial(self, source: str) -> None:
+        """A final for *source* produced no text: clear its partial on screen."""
+        if source in self._partial_shown:
+            self._partial_shown.discard(source)
+            self._result_queue.put(TranscriptionResult(
+                text="", segments=[], language="", language_probability=0.0,
+                chunk_index=-1, is_partial=True, source=source,
+            ))
+
     def _process_utterance(self, engine: Any, utterance: Utterance, index: int) -> None:
         """Transcribe one utterance and enqueue a source-tagged result."""
         if utterance.dictation is not None:
             self._place_dictation(utterance, index)
             return
+        source = utterance.source
+        delivered = False
         try:
             t0 = time.perf_counter()
             # Already cut at pauses by the segmenter: Whisper's own VAD would
             # only trim the padding the segmenter deliberately kept.
             result = engine.transcribe(utterance.audio, chunk_index=index, vad_filter=False)
-            source = utterance.source
             segments = [
                 {**seg, "source": source}
                 for seg in result.segments if seg["text"].strip()
@@ -293,9 +354,15 @@ class WorkerSession:
                 language_probability=result.language_probability,
                 chunk_index=index,
                 window_start=utterance.wall_start,
+                source=source,
             ))
+            self._partial_shown.discard(source)
+            delivered = True
         except Exception:
             log.error("Transcription failed for utterance %d", index, exc_info=True)
+        finally:
+            if not delivered:
+                self._clear_partial(source)
 
     def _place_dictation(self, utterance: Utterance, index: int) -> None:
         """Put a push-to-talk dictation into the session's results.
@@ -307,6 +374,7 @@ class WorkerSession:
         text = (utterance.dictation.text or "").strip()
         if not text:
             log.info("Dictation %d produced no text; nothing to place", index)
+            self._clear_partial(utterance.source)
             return
         log.info("Dictation %d placed at %.1fs (%d chars)", index, utterance.wall_start, len(text))
         self._result_queue.put(TranscriptionResult(
@@ -318,7 +386,9 @@ class WorkerSession:
             chunk_index=index,
             window_start=utterance.wall_start,
             dictated=True,
+            source=utterance.source,
         ))
+        self._partial_shown.discard(utterance.source)
 
     def _remember_system(self, utterance: Utterance, text: str) -> None:
         words = self._normalized_words(text)
@@ -387,4 +457,25 @@ class _UtteranceJob:
 
     def dropped(self) -> None:
         log.error("Dropped utterance %d: transcription unavailable", self._index)
+        self._session._job_done()
+
+
+class _PartialJob:
+    """Transcribe one source's latest partial (PARTIAL priority, display only)."""
+
+    priority = PRIORITY_PARTIAL
+
+    def __init__(self, session: WorkerSession, source: str) -> None:
+        self._session = session
+        self._source = source
+
+    def run(self, engine: Any) -> None:
+        try:
+            self._session._process_partial(engine, self._source)
+        finally:
+            self._session._job_done()
+
+    def dropped(self) -> None:
+        with self._session._cond:
+            self._session._latest_partial.pop(self._source, None)
         self._session._job_done()

@@ -19,6 +19,7 @@ from hearsay.constants import (
     AUDIO_SOURCE_MIC,
     AUDIO_SOURCE_SYSTEM,
     ECHO_OVERLAP_TOLERANCE_S,
+    PARTIAL_INTERVAL_S,
     SILENCE_ALERT_S,
     SILENCE_REALERT_S,
     SILENCE_RMS_FLOOR,
@@ -567,6 +568,11 @@ class AudioRecorder(StoppableThread):
                     self._forward(later)
 
         def route(utterance: Utterance) -> None:
+            if not utterance.final:
+                # Display-only: no echo check or dictation ordering applies,
+                # and holding it back would only make it stale.
+                self._forward(utterance)
+                return
             if order.defer(utterance):
                 return
             if has_system and utterance.source == AUDIO_SOURCE_MIC:
@@ -574,8 +580,13 @@ class AudioRecorder(StoppableThread):
             else:
                 forward(utterance)
 
+        # Greyed in-progress text is a Both-mode feature only.
+        partial_s = PARTIAL_INTERVAL_S if self.source == AUDIO_SOURCE_BOTH else None
         segmenters = {
-            f.source: UtteranceSegmenter(f.source, on_utterance=route, speech_prob=make_prob())
+            f.source: UtteranceSegmenter(
+                f.source, on_utterance=route, speech_prob=make_prob(),
+                partial_interval_s=partial_s,
+            )
             for f in feeds
         }
         system_seg = segmenters.get(AUDIO_SOURCE_SYSTEM)
@@ -689,7 +700,8 @@ class AudioRecorder(StoppableThread):
 
     def _forward(self, utterance: Utterance) -> None:
         log.debug(
-            "Utterance emitted (%s, start=%.1fs, %.1fs)",
+            "%s emitted (%s, start=%.1fs, %.1fs)",
+            "Utterance" if utterance.final else "Partial",
             utterance.source, utterance.wall_start, utterance.duration,
         )
         try:

@@ -18,6 +18,7 @@ VAD_PAD_S = 0.2               # audio kept before/after the speech
 VAD_MIN_SPEECH_S = 0.25       # utterances with less speech are dropped (blips)
 VAD_MAX_UTTERANCE_S = 15.0    # force-cut a non-stop speaker at this length...
 VAD_FORCE_CUT_WINDOW_S = 2.0  # ...at the quietest frame of the last 2 s
+PARTIAL_INTERVAL_S = 1.0      # Both mode: greyed in-progress text about this often
 
 # Echo guard: a mic utterance is compared with system text whose wall-time
 # span overlaps it, widened by this much on each side.

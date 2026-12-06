@@ -25,6 +25,9 @@ class TranscriptionResult:
     window_start: float = 0.0  # wall-clock start of the audio, seconds since recording started
     is_partial: bool = False  # in-progress text, superseded by a final; never written
     dictated: bool = False  # push-to-talk dictation rather than session audio
+    # Capture source of a session result ('system'/'microphone'); "" otherwise.
+    # A partial with no text clears that source's shown partial.
+    source: str = ""
 
 
 class TranscriptionEngine:

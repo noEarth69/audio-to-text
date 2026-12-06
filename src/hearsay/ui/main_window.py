@@ -31,6 +31,11 @@ _LABEL_TO_SOURCE = {label: source for source, label in _SOURCE_LABELS.items()}
 
 _PTT_RED = "#dc3232"
 
+# Greyed in-progress (partial) lines sit after this mark, at the end of the
+# transcript; final lines are inserted before it.
+_PARTIAL_MARK = "partial_start"
+_PARTIAL_TAG = "partial"
+
 
 class MainWindow(ctk.CTkToplevel):
     """Compact main window: Start/Stop, source selector, status, transcript,
@@ -120,6 +125,9 @@ class MainWindow(ctk.CTkToplevel):
             state="disabled",
         )
         self._textbox.pack(fill="both", expand=True, padx=10, pady=(8, 5))
+        self._textbox.tag_config(_PARTIAL_TAG, foreground="gray")
+        self._partials: dict[str, str] = {}  # source -> greyed line
+        self._reset_partial_mark()
 
         # --- Dictation history (push-to-talk; in memory only) ---
         ctk.CTkLabel(
@@ -253,16 +261,44 @@ class MainWindow(ctk.CTkToplevel):
 
     # --- Transcript ---
 
+    def _reset_partial_mark(self) -> None:
+        self._textbox.mark_set(_PARTIAL_MARK, "end-1c")
+        self._textbox.mark_gravity(_PARTIAL_MARK, "left")
+
     def _append(self, text: str) -> None:
+        """Insert final text before the greyed partial lines, then redraw them."""
         self._textbox.configure(state="normal")
+        self._textbox.delete(_PARTIAL_MARK, "end-1c")
         self._textbox.insert("end", text)
+        self._reset_partial_mark()
+        for line in self._partials.values():
+            self._textbox.insert("end", line + "\n", _PARTIAL_TAG)
         self._textbox.configure(state="disabled")
         if self._autoscroll.get():
             self._textbox.see("end")
 
     def append_text(self, text: str) -> None:
-        """Append a line to the transcript view."""
+        """Append a final line to the transcript view."""
         self._append(text + "\n")
+
+    def set_partial(self, source: str, line: str) -> None:
+        """Show *line* greyed as *source*'s in-progress text; empty clears it.
+
+        Each source has at most one partial line, kept below the final text
+        and replaced in place by its next partial; the app clears it when the
+        source's final arrives.
+        """
+        if line:
+            self._partials[source] = line
+        elif self._partials.pop(source, None) is None:
+            return
+        self._append("")
+
+    def clear_partials(self) -> None:
+        """Drop every greyed line (e.g. the session ended)."""
+        if self._partials:
+            self._partials.clear()
+            self._append("")
 
     def append_separator(self, timestamp: str) -> None:
         """Insert a visual divider marking the end of a recording session."""
@@ -273,6 +309,8 @@ class MainWindow(ctk.CTkToplevel):
         self._textbox.configure(state="normal")
         self._textbox.delete("1.0", "end")
         self._textbox.configure(state="disabled")
+        self._partials.clear()
+        self._reset_partial_mark()
 
     # --- Visibility ---
 
