@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Project guide for AI-assisted development sessions. This file is the durable, portable project memory — update it when workflows or architecture change. **This repo is public: never put personal information, machine-specific paths, or incident details in this file or any committed file.**
+Project guide for AI-assisted development sessions. This file is the durable, portable project memory — update it when workflows or architecture change. **This repo is private, but treat it as if it could become public: never put personal information, machine-specific paths, or incident details in this file or any committed file.**
 
 Hearsay is a Windows tray app: WASAPI loopback + microphone capture → faster-whisper (fully local) → source-labeled markdown transcripts.
 
@@ -39,3 +39,13 @@ Run from source: `python -m hearsay` with `src` on `PYTHONPATH`.
 - **Timestamps:** transcript speaker labels are untimestamped (v1.1.5+) — `[m:ss]` stamps surface only in the live view. Segment timing still drives the paragraph-gap logic: window starts are wall-clock accurate; offsets *within* a window are approximate when system audio is intermittent (captured audio is positioned at the window start). Known, accepted — not a bug.
 - **Audio is never persisted to disk** (by design) — a failed transcription is unrecoverable, which is why recording failures must be loud. Opt-in WAV retention was considered and deliberately deferred; the design sketch lives in GitHub issue #11 (default-off setting, stereo WAV with system=left / mic=right).
 - Config and logs live under `%APPDATA%\Hearsay\`; Whisper models are cached there too.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues on this repo via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root, created lazily. See `docs/agents/domain.md`.
