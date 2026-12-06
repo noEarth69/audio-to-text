@@ -593,6 +593,11 @@ class HearsayApp:
         if self._window:
             self._window.append_text(line)
 
+    def request_show_window(self) -> None:
+        """Show the main window; safe from any thread (a second launch calls this)."""
+        if not self._quitting:
+            safe_after(self._root, 0, self._show_window)
+
     def _show_window(self) -> None:
         if self._window:
             self._window.show()

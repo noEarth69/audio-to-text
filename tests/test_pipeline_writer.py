@@ -1440,6 +1440,32 @@ _eng.transcribe(np.zeros(16000, dtype=np.float32))
 check(_eng._model.calls[-1]["beam_size"] == 1, "changed beam_size applies to the next job without reload")
 check(TranscriptionEngine().beam_size == DEFAULT_BEAM_SIZE, "engine default beam_size is DEFAULT_BEAM_SIZE")
 
+print("== Single instance (named mutex + show-window signal) ==")
+import os as _os
+from hearsay.utils.single_instance import SingleInstance, instance_name
+
+_si_name = f"HearsayTest-{_os.getpid()}-{time.monotonic_ns()}"
+_first = SingleInstance(_si_name)
+check(_first.acquire(), "first instance acquires the lock")
+_second = SingleInstance(_si_name)
+check(not _second.acquire(), "second instance is refused while the first holds the lock")
+_shown = threading.Event()
+_first.listen(_shown.set)
+_second.notify_existing()
+check(_shown.wait(2.0), "second instance's signal asks the first to show its window")
+_shown.clear()
+_SingleInstance_again = SingleInstance(_si_name)
+_SingleInstance_again.notify_existing()
+check(_shown.wait(2.0), "the signal works more than once")
+_second.release()
+_SingleInstance_again.release()
+_first.release()
+_third = SingleInstance(_si_name)
+check(_third.acquire(), "lock is free again once the first instance releases it")
+_third.release()
+check(instance_name(frozen=True) != instance_name(frozen=False),
+      "installed app and a from-source run use different locks")
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILURE(S):")

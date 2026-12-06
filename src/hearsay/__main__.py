@@ -1,5 +1,6 @@
 """Entry point for Hearsay: python -m hearsay"""
 
+import logging
 import os
 import sys
 
@@ -21,10 +22,22 @@ def main() -> None:
 
     setup_logging()
 
+    from hearsay.utils.single_instance import SingleInstance
+
+    instance = SingleInstance()
+    if not instance.acquire():
+        logging.getLogger("hearsay").info("Hearsay is already running; showing its window")
+        instance.notify_existing()
+        return
+
     from hearsay.app import HearsayApp
 
-    app = HearsayApp()
-    app.run()
+    try:
+        app = HearsayApp()
+        instance.listen(app.request_show_window)
+        app.run()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

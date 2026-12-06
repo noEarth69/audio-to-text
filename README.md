@@ -152,6 +152,7 @@ src/hearsay/
 └── utils/
     ├── paths.py             # %APPDATA%\Hearsay directories
     ├── logging_setup.py     # File + console logging
+    ├── single_instance.py   # One running copy; a relaunch shows its window
     └── threading_utils.py   # StoppableThread, safe_after
 ```
 
