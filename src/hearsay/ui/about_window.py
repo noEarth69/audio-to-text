@@ -9,7 +9,7 @@ import customtkinter as ctk
 from hearsay.constants import APP_NAME, APP_VERSION
 from hearsay.ui.window_icon import apply_window_icon
 
-GITHUB_URL = "https://github.com/parkscloud/Hearsay"
+GITHUB_URL = "https://github.com/noEarth69/audio-to-text"
 
 ACKNOWLEDGEMENTS = [
     "faster-whisper",

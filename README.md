@@ -1,9 +1,9 @@
 # Hearsay
 
-[![Release](https://img.shields.io/github/v/release/parkscloud/Hearsay?label=release&color=1a73e8)](https://github.com/parkscloud/Hearsay/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/parkscloud/Hearsay/total?color=1a73e8)](https://github.com/parkscloud/Hearsay/releases)
-[![License: MIT](https://img.shields.io/github/license/parkscloud/Hearsay?color=green)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)](https://github.com/parkscloud/Hearsay/releases/latest)
+[![Release](https://img.shields.io/github/v/release/noEarth69/audio-to-text?label=release&color=1a73e8)](https://github.com/noEarth69/audio-to-text/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/noEarth69/audio-to-text/total?color=1a73e8)](https://github.com/noEarth69/audio-to-text/releases)
+[![License: MIT](https://img.shields.io/github/license/noEarth69/audio-to-text?color=green)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)](https://github.com/noEarth69/audio-to-text/releases/latest)
 
 **Windows desktop app that records system audio and/or microphone input and transcribes it in real-time using OpenAI's open-source Whisper model running locally.**
 
@@ -30,8 +30,8 @@ No API calls, no cloud services -- everything runs on your machine.
 
 ```bash
 # Clone the repo
-git clone https://github.com/parkscloud/Hearsay.git
-cd Hearsay
+git clone https://github.com/noEarth69/audio-to-text.git
+cd audio-to-text
 
 # Install dependencies
 pip install -r requirements.txt
@@ -50,7 +50,7 @@ After setup, Hearsay lives in your system tray. Right-click the icon to start re
 
 ### Installed version
 
-Download the latest installer from the [Releases](https://github.com/parkscloud/Hearsay/releases) page and run `HearsaySetup.exe`. The app appears in your Start Menu and Add/Remove Programs.
+Download the latest installer from the [Releases](https://github.com/noEarth69/audio-to-text/releases) page and run `HearsaySetup.exe`. The app appears in your Start Menu and Add/Remove Programs.
 
 ### Silent install (RMM / SCCM / Intune)
 

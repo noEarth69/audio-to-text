@@ -51,7 +51,7 @@ Write the release notes in a file and pass `--notes-file` rather than inlining t
 
 After creating the release, confirm:
 
-1. The release appears at https://github.com/parkscloud/Hearsay/releases
+1. The release appears at https://github.com/noEarth69/audio-to-text/releases
 2. `HearsaySetup.exe` is listed as a downloadable asset
 3. The "Installed version" link in README.md resolves to the releases page
 
