@@ -4,7 +4,7 @@ Steps to create a new GitHub release with the installer attached.
 
 ## Prerequisites
 
-- `build.bat` dependencies (64-bit Python 3.11+, PyInstaller)
+- `build.bat` dependencies (64-bit Python 3.11+, PyInstaller; for a GPU-capable build also `nvidia-cublas-cu12` and `nvidia-cudnn-cu12`, which makes the installer ~1.5 GB — GitHub's per-asset limit is 2 GB)
 - Inno Setup 6+ (`winget install JRSoftware.InnoSetup`)
 - GitHub CLI (`winget install GitHub.cli`), authenticated once with `gh auth login`
 

@@ -132,6 +132,7 @@ src/hearsay/
 1. **Python 3.11+ (64-bit)** -- the installer packages x64-only builds
 2. **Project dependencies:** `pip install -r requirements.txt`
 3. **PyInstaller:** `pip install pyinstaller`
+   - **Optional, for a GPU-capable build:** `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` before building. The spec bundles their DLLs (the installer grows to ~1.5 GB); without them the build is CPU-only.
 4. **Inno Setup 6+:** `winget install JRSoftware.InnoSetup`
 
 ### Build steps
