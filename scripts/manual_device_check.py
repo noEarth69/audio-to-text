@@ -20,10 +20,19 @@ import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+# Running from source: the CUDA DLLs live in the venv's nvidia-*-cu12 wheels,
+# which ctranslate2 doesn't find on its own (the frozen build bundles them).
+import site  # noqa: E402
+import os  # noqa: E402
+for _sp in site.getsitepackages():
+    for _bin in (Path(_sp) / "nvidia").glob("*/bin"):
+        os.environ["PATH"] = str(_bin) + os.pathsep + os.environ.get("PATH", "")
 
 from hearsay.audio.mic_service import MicService
 from hearsay.audio.recorder import AudioRecorder
@@ -151,26 +160,57 @@ sentences = [
 ]
 results = []
 latencies = []
+arrivals = queue.Queue()  # (perf_counter at arrival, result), stamped as results land
+
+
+def _stamp_results():
+    while True:
+        r = tq.get()
+        if r is None:
+            return
+        arrivals.put((time.perf_counter(), r))
+
+
+stamper = threading.Thread(target=_stamp_results, daemon=True)
+stamper.start()
 for text in sentences:
     speak(text).wait()
     spoken_at = time.perf_counter()
-    try:
-        r = tq.get(timeout=20)
-    except queue.Empty:
-        check(False, f"no text arrived within 20 s for: {text[:40]}...")
-        continue
-    latency = time.perf_counter() - spoken_at
-    latencies.append(latency)
-    results.append(r)
-    print(f"  Utterance transcribed in {latency:.1f}s (after the pause): {r.text[:60]}", flush=True)
+    # A multi-sentence TTS block yields several utterances; the earlier ones
+    # arrive while it is still speaking. The latency that matters is from the
+    # end of speech to the text of its *last* utterance, i.e. the first result
+    # that arrives after the speaker stops.
+    latency = None
+    deadline = spoken_at + 20
+    while time.perf_counter() < deadline:
+        try:
+            at, r = arrivals.get(timeout=0.1)
+        except queue.Empty:
+            if latency is not None:
+                break
+            continue
+        results.append(r)
+        if at >= spoken_at and latency is None:
+            latency = at - spoken_at
+            latencies.append(latency)
+            print(f"  Utterance transcribed in {latency:.1f}s (after the pause): {r.text[:60]}",
+                  flush=True)
+            deadline = time.perf_counter() + 1.5  # collect stragglers, then move on
+        else:
+            print(f"  (arrived while speaking): {r.text[:60]}", flush=True)
+    if latency is None:
+        check(False, f"no text arrived within 20 s after: {text[:40]}...")
     time.sleep(2.0)
 
 rec.stop()
 rec.join(timeout=10)
 check(not rec.is_alive(), "recorder exited cleanly")
 check(session.close(timeout=300), "session's transcription drained")
-while not tq.empty():
-    results.append(tq.get_nowait())
+time.sleep(0.5)
+tq.put(None)
+stamper.join(timeout=5)
+while not arrivals.empty():
+    results.append(arrivals.get_nowait()[1])
 check(worker.is_alive(), "worker keeps running after the session closes")
 worker.stop()
 worker.join(timeout=30)
