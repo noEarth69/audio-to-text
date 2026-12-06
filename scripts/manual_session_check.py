@@ -1,6 +1,6 @@
 """Live-session acceptance check — REQUIRES speakers + microphone and ~3 minutes.
 
-    python scripts/manual_session_check.py [--skip-silence | --silence-only]
+    python scripts/manual_session_check.py [--skip-silence | --silence-only] [--mic NAME]
 
 Runs a real session the way the app does (MicService + AudioRecorder +
 TranscriptionWorker/WorkerSession + MarkdownWriter, recommended model) and
@@ -56,6 +56,8 @@ from hearsay.transcription.worker import TranscriptionWorker  # noqa: E402
 OUT = Path(tempfile.mkdtemp(prefix="hearsay_sessioncheck_"))
 SKIP_SILENCE = "--skip-silence" in sys.argv
 SILENCE_ONLY = "--silence-only" in sys.argv
+# Mic for the echo test: one that hears the speakers (default: system default mic).
+MIC_NAME = sys.argv[sys.argv.index("--mic") + 1] if "--mic" in sys.argv else ""
 
 logging.basicConfig(level=logging.WARNING, format="  [%(name)s] %(message)s")
 logging.getLogger("hearsay.transcription.worker").setLevel(logging.DEBUG)
@@ -114,8 +116,8 @@ def on_fatal(exc):
     print(f"  !! on_fatal: {exc}", flush=True)
 
 
-mic = MicService()
-check(mic.start().result(timeout=30), "mic service opened the default microphone")
+mic = MicService(device_name=MIC_NAME)
+check(mic.start().result(timeout=30), f"mic service opened {MIC_NAME or 'the default microphone'}")
 
 gpu = detect_gpu()
 engine = TranscriptionEngine(model_name=gpu.recommended_model, device=gpu.recommended_device,
