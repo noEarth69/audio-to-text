@@ -13,7 +13,15 @@ import customtkinter as ctk
 from hearsay.audio.mic_service import MicService
 from hearsay.audio.recorder import AudioRecorder
 from hearsay.config import ConfigManager
-from hearsay.constants import APP_NAME, TRANSCRIPT_POLL_MS
+from hearsay.constants import (
+    APP_NAME,
+    AUDIO_SOURCE_BOTH,
+    AUDIO_SOURCE_MIC,
+    TRANSCRIPT_POLL_MS,
+)
+from hearsay.dictation.hotkeys import PttKeyListener
+from hearsay.dictation.paster import Paster
+from hearsay.dictation.push_to_talk import DictationController
 from hearsay.output.formatter import format_live_line
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine
@@ -52,8 +60,11 @@ class HearsayApp:
         self._config = self._config_manager.config
 
         # App-lifetime services (started in run() / after the setup wizard)
-        self._mic_service = MicService(self._config.mic_device_name)
+        self._mic_service = self._make_mic_service()
         self._worker: TranscriptionWorker | None = None
+        self._dictation: DictationController | None = None
+        self._ptt_listener: PttKeyListener | None = None
+        self._paster = Paster()
         self._engine_key: tuple | None = None
         self._model_failed = False  # last load failed; sessions are refused
         self._quitting = False
@@ -77,6 +88,9 @@ class HearsayApp:
         # Incremented on every start/stop so a slow session start can detect
         # that its session was cancelled before it starts the recorder.
         self._session_gen = 0
+        # True once the current session has acquire()d the mic service; the
+        # teardown releases it (closing the mic in release-when-idle mode).
+        self._session_holds_mic = False
 
         # UI
         apply_theme()
@@ -133,6 +147,12 @@ class HearsayApp:
             vad_filter=self._config.vad_filter,
         )
 
+    def _make_mic_service(self) -> MicService:
+        return MicService(
+            self._config.mic_device_name,
+            release_when_idle=self._config.release_mic_when_idle,
+        )
+
     def _start_services(self) -> None:
         """Start the mic service and load the model (once, for the app's lifetime)."""
         if self._worker is not None:
@@ -145,9 +165,51 @@ class HearsayApp:
             on_load_failed=lambda exc: safe_after(self._root, 0, self._on_model_failed, exc),
         )
         self._worker.start()
+        self._start_push_to_talk()
         self._set_status("Loading model...")
         if self._window:
             self._window.set_busy(False)
+
+    # ── Push-to-talk dictation ─────────────────────────────────────
+
+    def _start_push_to_talk(self) -> None:
+        """Start the global Right Ctrl listener (app lifetime)."""
+        worker = self._worker
+        self._dictation = DictationController(
+            self._mic_service,
+            submit_job=worker.submit,
+            can_start=self._can_dictate,
+            on_state=lambda state: safe_after(self._root, 0, self._set_ptt_state, state),
+            on_text=self._on_dictation_text,
+        )
+        self._ptt_listener = PttKeyListener(self._dictation)
+        self._ptt_listener.start()
+
+    def _can_dictate(self) -> bool:
+        """Key-listener thread: may a push-to-talk press start a capture?
+
+        Not during a session (dictation during sessions is not supported
+        yet), and only with a loaded model.
+        """
+        worker = self._worker
+        return (not self._recording and not self._quitting
+                and worker is not None and worker.loaded)
+
+    def _on_dictation_text(self, text: str) -> None:
+        """Worker thread: paste the dictation and list it in the history.
+
+        Standalone dictation is never written to disk.
+        """
+        self._paster.paste_async(text)
+        safe_after(self._root, 0, self._add_dictation, text)
+
+    def _set_ptt_state(self, state: str) -> None:
+        if self._window:
+            self._window.set_ptt_state(state)
+
+    def _add_dictation(self, text: str) -> None:
+        if self._window:
+            self._window.add_dictation(text)
 
     def _on_model_loaded(self) -> None:
         log.info("Model ready")
@@ -175,6 +237,9 @@ class HearsayApp:
             self._worker.reload(self._make_engine())
             if not self._recording:
                 self._set_status("Loading model...")
+        if self._config.release_mic_when_idle != self._mic_service.release_when_idle:
+            log.info("Release-mic-when-idle set to %s", self._config.release_mic_when_idle)
+            self._mic_service.set_release_when_idle(self._config.release_mic_when_idle)
         if self._config.mic_device_name != self._mic_service.device_name:
             log.info("Microphone setting changed; reopening mic")
             self._mic_service.reopen(self._config.mic_device_name)
@@ -200,7 +265,7 @@ class HearsayApp:
     def _on_wizard_complete(self) -> None:
         """Called when the setup wizard finishes."""
         self._config = self._config_manager.config
-        self._mic_service = MicService(self._config.mic_device_name)
+        self._mic_service = self._make_mic_service()
         log.info("Wizard complete, app ready")
         self._refresh_info()
         self._start_services()
@@ -243,6 +308,7 @@ class HearsayApp:
 
         log.info("Starting recording (source=%s)", source)
         self._recording = True
+        self._session_holds_mic = False
         self._recording_start_time = time.time()
         self._session_gen += 1
         session_gen = self._session_gen
@@ -277,6 +343,11 @@ class HearsayApp:
         if not self._recording or self._session_gen != session_gen:
             log.info("Session cancelled before start; not starting recorder")
             return
+        if source in (AUDIO_SOURCE_MIC, AUDIO_SOURCE_BOTH):
+            # Opens the mic if it is released while idle; the recorder's own
+            # ensure_open() then finds it open.
+            self._mic_service.acquire()
+            self._session_holds_mic = True
         self._recorder = AudioRecorder(
             on_chunk=session.submit_window,
             source=source,
@@ -371,7 +442,8 @@ class HearsayApp:
         self._devices_released = released
         args = (self._recorder, self._session, self._writer,
                 self._recording_start_time, self._transcript_queue, final_status,
-                released)
+                released, self._session_holds_mic)
+        self._session_holds_mic = False
         self._recorder = None
         self._session = None
         self._writer = None
@@ -394,6 +466,7 @@ class HearsayApp:
         transcript_queue: queue.Queue,
         final_status: str = "Idle",
         devices_released: threading.Event | None = None,
+        holds_mic: bool = False,
     ) -> None:
         """Blocking recording teardown — runs on a background thread."""
         # 1. Stop the recorder first so it flushes its last window to the
@@ -417,6 +490,8 @@ class HearsayApp:
                     "may still be held (next start will retry opening them)",
                     waited,
                 )
+        if holds_mic:
+            self._mic_service.release()
         if devices_released is not None:
             devices_released.set()
 
@@ -522,6 +597,8 @@ class HearsayApp:
             return
         self._quitting = True
         log.info("Shutting down %s", APP_NAME)
+        if self._ptt_listener is not None:
+            self._ptt_listener.stop()
         if self._window:
             self._window.hide()
         self._stop_recording()  # no-op when idle; queues the session's teardown

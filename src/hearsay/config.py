@@ -28,6 +28,8 @@ class AppConfig:
     audio_source: str = AUDIO_SOURCE_SYSTEM
     loopback_device_name: str = ""
     mic_device_name: str = ""
+    # Keep the mic closed unless push-to-talk or a session is using it
+    release_mic_when_idle: bool = False
 
     # Transcription
     model_name: str = DEFAULT_CPU_MODEL

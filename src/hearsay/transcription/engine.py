@@ -66,12 +66,15 @@ class TranscriptionEngine:
         self,
         audio: np.ndarray,
         chunk_index: int = 0,
+        vad_filter: bool | None = None,
     ) -> TranscriptionResult:
         """Transcribe a float32 16kHz mono audio array.
 
         Args:
             audio: Audio data as float32 numpy array at 16kHz.
             chunk_index: Index of this chunk (for ordering).
+            vad_filter: Override the engine's VAD setting for this call
+                (push-to-talk audio always runs with VAD on).
 
         Returns:
             TranscriptionResult with text and segment details.
@@ -83,7 +86,7 @@ class TranscriptionEngine:
             audio,
             beam_size=5,
             language=self.language if self.language else None,
-            vad_filter=self.vad_filter,
+            vad_filter=self.vad_filter if vad_filter is None else vad_filter,
             vad_parameters={"min_silence_duration_ms": 500},
         )
 

@@ -6,7 +6,9 @@ in seconds:
     python tests/test_pipeline_writer.py
 
 Covers: worker sessions (result routing, close/drain, priorities, load
-failure, reload), per-source overlap dedup, fuzzy echo guard, segment merge/sort,
+failure, reload), push-to-talk (key state machine, capture with
+pre-roll, top-priority dictation jobs, paste format and clipboard restore),
+release-mic-when-idle, per-source overlap dedup, fuzzy echo guard, segment merge/sort,
 source-label placement (switches, single-source, gap paragraphs),
 post-process label preservation, and empty-session output.
 """
@@ -32,8 +34,18 @@ from hearsay.audio.recorder import (
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionResult
+from hearsay.dictation.paster import Paster, format_paste_text
+from hearsay.dictation.push_to_talk import (
+    PTT_IDLE,
+    PTT_RECORDING,
+    PTT_TRANSCRIBING,
+    DictationController,
+    DictationJob,
+    PttStateMachine,
+)
 from hearsay.transcription.worker import (
     PRIORITY_FINAL,
+    PRIORITY_PARTIAL,
     PRIORITY_PTT,
     TranscriptionWorker,
 )
@@ -624,6 +636,316 @@ sd_rec.streams[-1].active = False  # device vanished under the session
 rec2.join(timeout=5)
 check(not rec2.is_alive() and len(fatal) == 1, f"dead mic stream -> on_fatal ({fatal})")
 mic5.stop()
+
+print("== Push-to-talk: PttStateMachine ==")
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def _ptt_machine():
+    events, clock = [], FakeClock()
+    sm = PttStateMachine(
+        on_start=lambda: events.append("start"),
+        on_cancel=lambda: events.append("cancel"),
+        on_submit=lambda: events.append("submit"),
+        clock=clock,
+    )
+    return sm, events, clock
+
+
+sm, ev, clk = _ptt_machine()
+sm.key_down(True)
+clk.t += 0.2
+sm.key_up(True)
+check(ev == ["start", "cancel"], f"tap < 0.3 s is cancelled, not submitted ({ev})")
+check(sm.state == PttStateMachine.IDLE, "back to idle after a tap")
+
+sm, ev, clk = _ptt_machine()
+sm.key_down(True)
+clk.t += 0.5
+sm.key_down(True)  # auto-repeat of the held key
+sm.key_down(True)
+clk.t += 1.0
+sm.key_up(True)
+check(ev == ["start", "submit"], f"normal hold submits once; auto-repeat ignored ({ev})")
+
+sm, ev, clk = _ptt_machine()
+sm.key_down(True)
+clk.t += 0.5
+sm.key_down(False)  # e.g. 'c' of Ctrl+C
+sm.key_up(False)
+clk.t += 1.0
+sm.key_down(True)   # repeat while cancelled: still ignored
+sm.key_up(True)
+check(ev == ["start", "cancel"], f"other key while held cancels; release does not submit ({ev})")
+check(sm.state == PttStateMachine.IDLE, "idle again after the cancelled hold's release")
+sm.key_down(True)
+clk.t += 0.4
+sm.key_up(True)
+check(ev == ["start", "cancel", "start", "submit"], f"next hold after a cancel works ({ev})")
+
+sm, ev, clk = _ptt_machine()
+sm.key_down(False)
+sm.key_up(False)
+sm.key_up(True)  # stray release with nothing held
+check(ev == [], f"other keys and stray releases do nothing while idle ({ev})")
+
+print("== Push-to-talk: key listener event mapping (no hook installed) ==")
+from hearsay.dictation.hotkeys import PttKeyListener  # noqa: E402
+
+
+class _RecordingController:
+    def __init__(self):
+        self.events = []
+
+    def key_down(self, is_ptt):
+        self.events.append(("down", is_ptt))
+
+    def key_up(self, is_ptt):
+        self.events.append(("up", is_ptt))
+
+
+rc = _RecordingController()
+lst = PttKeyListener(rc)
+lst._ptt_key = "RIGHT_CTRL"  # stands in for pynput's Key.ctrl_r; start() is never called
+lst._on_press("RIGHT_CTRL")
+lst._on_press("c")
+lst._on_press("LEFT_CTRL", True)  # injected (e.g. the paster's own Ctrl+V)
+lst._on_release("RIGHT_CTRL")
+check(rc.events == [("down", True), ("down", False), ("up", True)],
+      f"listener maps the PTT key and ignores injected events ({rc.events})")
+
+print("== Push-to-talk: paste format and clipboard swap ==")
+check(format_paste_text("  Hello there. \n") == "Hello there. ",
+      "pasted text is stripped + exactly one trailing space")
+check(format_paste_text("") == "" and format_paste_text("  \n ") == "" and format_paste_text(None) == "",
+      "empty / whitespace-only text pastes nothing")
+
+
+class FakeClipboard:
+    def __init__(self, text):
+        self.text = text
+        self.log = []
+
+    def get_text(self):
+        return self.text
+
+    def set_text(self, text):
+        self.log.append(("set", text))
+        self.text = text
+        return True
+
+    def clear(self):
+        self.log.append(("clear",))
+        self.text = None
+        return True
+
+
+cb = FakeClipboard("copied before")
+sent = []
+paster = Paster(clipboard=cb, send_paste=lambda: sent.append(cb.text),
+                sleep=lambda s: sent.append(("sleep", s)))
+check(paster.paste("  dictated words ") is True, "paste() reports a paste")
+check(sent[0] == "dictated words ", f"Ctrl+V sent while the clipboard held the dictation ({sent})")
+check(sent[1] == ("sleep", 0.2), f"waits ~200 ms before restoring ({sent})")
+check(cb.text == "copied before", "previous clipboard text restored")
+
+cb2 = FakeClipboard("keep me")
+sent2 = []
+paster2 = Paster(clipboard=cb2, send_paste=lambda: sent2.append(1), sleep=lambda s: None)
+check(paster2.paste("   ") is False and sent2 == [] and cb2.log == [],
+      "empty text: no paste, clipboard untouched")
+
+cb3 = FakeClipboard(None)  # clipboard held no text (e.g. an image)
+Paster(clipboard=cb3, send_paste=lambda: None, sleep=lambda s: None).paste("hi")
+check(cb3.text is None and cb3.log[-1] == ("clear",), "no previous text: dictation removed afterwards")
+
+cb4 = FakeClipboard("old")
+Paster(clipboard=cb4, send_paste=lambda: None,
+       sleep=lambda s: setattr(cb4, "text", "user copied this")).paste("hi")
+check(cb4.text == "user copied this", "a clipboard change during the delay is not overwritten")
+
+print("== Worker: push-to-talk before queued finals and partials ==")
+
+
+class DictEngine(FakeEngine):
+    """Records the order of transcribe calls and the VAD override used."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+        text, _ = self.responses[id(audio)]
+        self.calls.append((text, vad_filter))
+        return super().transcribe(audio, chunk_index)
+
+
+class PartialJob:
+    priority = PRIORITY_PARTIAL
+
+    def __init__(self, order):
+        self.order = order
+        self.done = threading.Event()
+
+    def run(self, engine):
+        self.order.append("partial")
+        self.done.set()
+
+
+eng9 = DictEngine()
+f0 = eng9.register(new_arr(), "Final zero.", [{"start": 0.0, "end": 1.0, "text": "Final zero."}])
+f1 = eng9.register(new_arr(), "Final one.", [{"start": 0.0, "end": 1.0, "text": "Final one."}])
+d0 = eng9.register(new_arr(), "  Dictated text. ", [{"start": 0.0, "end": 1.0, "text": "Dictated text."}])
+worker9 = TranscriptionWorker(eng9)
+worker9.start()
+blocker9 = BlockingJob()
+worker9.submit(blocker9)
+check(blocker9.started.wait(timeout=5), "worker held on a blocking job")
+order9 = []
+partial9 = PartialJob(order9)
+worker9.submit(partial9)
+sess9 = worker9.open_session(queue.Queue())
+sess9.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: f0}))
+sess9.submit_window(AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: f1}))
+dictated, dict_done = [], threading.Event()
+
+
+def _dict_done(text):
+    dictated.append(text)
+    order9.append("ptt")
+    dict_done.set()
+
+
+worker9.submit(DictationJob(d0, _dict_done))  # queued last, runs first
+blocker9.release.set()
+check(sess9.close(timeout=5) and dict_done.wait(timeout=5) and partial9.done.wait(timeout=5),
+      "all queued jobs ran")
+check([c[0] for c in eng9.calls] == ["  Dictated text. ", "Final zero.", "Final one."],
+      f"dictation transcribed before queued finals ({[c[0] for c in eng9.calls]})")
+check(order9 == ["ptt", "partial"], f"dictation ran before the queued partial ({order9})")
+check(eng9.calls[0][1] is True and eng9.calls[1][1] is None,
+      f"dictation runs with vad_filter on; finals keep the engine default ({eng9.calls})")
+check(dictated == ["Dictated text."], f"dictation result is the stripped text ({dictated})")
+worker9.stop()
+worker9.join(timeout=5)
+
+dropped_texts = []
+DictationJob(new_arr(), dropped_texts.append).dropped()
+check(dropped_texts == [None], "a dropped dictation job reports None (indicator clears)")
+
+print("== MicService: release mic when idle ==")
+sd_idle = _FakeCallbackSD()
+mic_idle = MicService(sd_module=sd_idle, resolve_device=lambda nm: (0, 16000),
+                      retry_delay_s=0.0, release_when_idle=True)
+check(mic_idle.start().result(timeout=5) is False and not sd_idle.streams,
+      "release-when-idle: nothing opens at start")
+check(mic_idle.acquire().result(timeout=5) and mic_idle.is_active(), "acquire() opens the mic")
+check(mic_idle.acquire().result(timeout=5) and len(sd_idle.streams) == 1,
+      "second user shares the open stream")
+mic_idle.release().result(timeout=5)
+check(mic_idle.is_active(), "mic stays open while a user remains")
+mic_idle.release().result(timeout=5)
+check(not mic_idle.is_active() and sd_idle.streams[0].closed, "last release closes the mic")
+check(mic_idle.reopen("Other mic").result(timeout=5) and len(sd_idle.streams) == 1,
+      "device change while idle does not open the mic")
+check(mic_idle.set_release_when_idle(False).result(timeout=5) and mic_idle.is_active(),
+      "turning the setting off opens the mic")
+mic_idle.acquire().result(timeout=5)
+mic_idle.release().result(timeout=5)
+check(mic_idle.is_active(), "setting off: release keeps the mic open")
+check(mic_idle.set_release_when_idle(True).result(timeout=5) is False and not mic_idle.is_active(),
+      "turning the setting on closes an idle mic")
+mic_idle.stop()
+
+print("== Push-to-talk: DictationController capture ==")
+sd_ptt = _FakeCallbackSD()
+mic_ptt = _make_mic(sd_ptt)
+for _ in range(20):  # 20 x 512 samples of 0.3 before the key goes down
+    sd_ptt.streams[-1].feed(np.full(512, 0.3))
+jobs, states, texts = [], [], []
+allowed = [True]
+clk = FakeClock()
+ctl = DictationController(
+    mic_ptt,
+    submit_job=jobs.append,
+    can_start=lambda: allowed[0],
+    on_state=states.append,
+    on_text=texts.append,
+    clock=clk,
+)
+ctl.key_down(True)
+check(states[-1] == PTT_RECORDING, f"indicator: recording while held ({states})")
+sd_ptt.streams[-1].feed(np.full(8000, 0.9))  # 0.5 s spoken while held
+clk.t += 0.6
+ctl.key_up(True)
+check(not mic_ptt._subscribers, "capture unsubscribed on release")
+check(len(jobs) == 1 and isinstance(jobs[0], DictationJob), "release submits one dictation job")
+audio = jobs[0]._audio
+check(len(audio) == 16000 and np.allclose(audio[:8000], 0.3) and np.allclose(audio[8000:], 0.9),
+      f"job audio = 0.5 s pre-roll + held audio ({len(audio)} samples)")
+check(states[-1] == PTT_TRANSCRIBING, f"indicator: transcribing until text arrives ({states})")
+eng_ptt = DictEngine()
+eng_ptt.responses[id(audio)] = (" Hello world. ", [])
+jobs[0].run(eng_ptt)
+check(texts == ["Hello world."] and states[-1] == PTT_IDLE,
+      f"text delivered, indicator idle ({texts}, {states[-1]})")
+
+eng_empty = DictEngine()
+ctl.key_down(True)
+sd_ptt.streams[-1].feed(np.full(8000, 0.0))
+clk.t += 1.0
+ctl.key_up(True)
+eng_empty.responses[id(jobs[-1]._audio)] = ("", [])
+jobs[-1].run(eng_empty)
+check(texts == ["Hello world."] and states[-1] == PTT_IDLE, "empty transcription delivers no text")
+
+n_jobs = len(jobs)
+ctl.key_down(True)
+clk.t += 0.1
+ctl.key_up(True)
+check(len(jobs) == n_jobs and states[-1] == PTT_IDLE and not mic_ptt._subscribers,
+      "short tap: no job, capture released")
+ctl.key_down(True)
+clk.t += 1.0
+ctl.key_down(False)  # Ctrl+C
+ctl.key_up(True)
+check(len(jobs) == n_jobs and states[-1] == PTT_IDLE, "other key while held: no job")
+
+allowed[0] = False  # e.g. a session is running
+n_states = len(states)
+ctl.key_down(True)
+clk.t += 1.0
+ctl.key_up(True)
+check(len(jobs) == n_jobs and len(states) == n_states and not mic_ptt._subscribers,
+      "press while unavailable does nothing")
+mic_ptt.stop()
+
+sd_ptt2 = _FakeCallbackSD()
+mic_ptt2 = MicService(sd_module=sd_ptt2, resolve_device=lambda nm: (0, 16000),
+                      retry_delay_s=0.0, release_when_idle=True)
+mic_ptt2.start().result(timeout=5)
+jobs2 = []
+ctl2 = DictationController(mic_ptt2, submit_job=jobs2.append, can_start=lambda: True,
+                           on_state=lambda s: None, on_text=lambda t: None, clock=clk)
+ctl2.key_down(True)
+mic_ptt2.ensure_open().result(timeout=5)  # barrier: queued behind the press's acquire()
+check(mic_ptt2.is_active(), "release-when-idle: push-to-talk press opens the mic")
+sd_ptt2.streams[-1].feed(np.full(8000, 0.5))
+clk.t += 1.0
+ctl2.key_up(True)
+deadline = time.monotonic() + 5
+while mic_ptt2.is_active() and time.monotonic() < deadline:
+    time.sleep(0.01)
+check(not mic_ptt2.is_active(), "release-when-idle: mic closed again after the dictation")
+check(len(jobs2) == 1 and len(jobs2[0]._audio) == 8000, "captured audio after the mic opened")
+mic_ptt2.stop()
 
 print("== Device name matching (match_device_by_name) ==")
 def _dev(name):
