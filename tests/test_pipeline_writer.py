@@ -83,7 +83,7 @@ class FakeEngine:
         self.responses[id(arr)] = (text, segments)
         return arr
 
-    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None, beam_size=None):
         self.vad_flags.append(vad_filter)
         text, segments = self.responses[id(audio)]
         return TranscriptionResult(
@@ -584,7 +584,7 @@ class GatedEngine(FakeEngine):
         self.gate = threading.Event()
         self.entered = threading.Event()
 
-    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None, beam_size=None):
         self.entered.set()
         self.gate.wait(timeout=10)
         return super().transcribe(audio, chunk_index, vad_filter)
@@ -630,7 +630,7 @@ class OrderEngine(FakeEngine):
         super().__init__()
         self.order = order
 
-    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None, beam_size=None):
         self.order.append(f"final{chunk_index}")
         return super().transcribe(audio, chunk_index, vad_filter)
 
@@ -1205,9 +1205,10 @@ class DictEngine(FakeEngine):
         super().__init__()
         self.calls = []
 
-    def transcribe(self, audio, chunk_index=0, vad_filter=None):
+    def transcribe(self, audio, chunk_index=0, vad_filter=None, beam_size=None):
         text, _ = self.responses[id(audio)]
         self.calls.append((text, vad_filter))
+        self.beams = getattr(self, "beams", []) + [(text, beam_size)]
         return super().transcribe(audio, chunk_index)
 
 
@@ -1294,6 +1295,8 @@ check([(r.text, r.is_partial, r.source) for r in res10]
       == [("System final.", False, AUDIO_SOURCE_SYSTEM), ("Mic partial two", True, AUDIO_SOURCE_MIC)],
       f"final then partial result, each tagged with its source "
       f"({[(r.text, r.is_partial, r.source) for r in res10]})")
+check(dict(eng10.beams) == {"System final.": None, "Mic partial two": 1},
+      f"finals use the configured beam; partials decode greedily ({eng10.beams})")
 check(res10[-1].window_start == 5.0 and res10[-1].segments[0]["source"] == AUDIO_SOURCE_MIC,
       "partial result carries its wall start and source-tagged segments")
 worker10.stop()
@@ -1316,14 +1319,10 @@ print("== Worker: partials still queued when the session closes are skipped ==")
 eng13 = DictEngine()
 worker13, blocker13, sess13, q13 = held_session(eng13)
 sess13.submit_utterance(part(eng13, AUDIO_SOURCE_SYSTEM, 0.0, 1.0, "Late partial"))
-closed13 = []
-closer13 = threading.Thread(target=lambda: closed13.append(sess13.close(timeout=5)))
-closer13.start()
-time.sleep(0.1)
+check(sess13.close(timeout=0.05) is False, "close() waits on the queued partial job")
 blocker13.release.set()
-closer13.join(timeout=5)
-check(closed13 == [True] and eng13.calls == [] and drain(q13) == [],
-      f"closing skips a queued partial ({closed13}, {eng13.calls})")
+check(sess13.close(timeout=5) and eng13.calls == [] and drain(q13) == [],
+      f"closing skips a queued partial ({eng13.calls})")
 worker13.stop()
 worker13.join(timeout=5)
 worker11.stop()
@@ -1570,6 +1569,9 @@ check(_eng._model.calls[-1]["condition_on_previous_text"] is False,
 _eng.beam_size = 1  # what Settings does to a running engine
 _eng.transcribe(np.zeros(16000, dtype=np.float32))
 check(_eng._model.calls[-1]["beam_size"] == 1, "changed beam_size applies to the next job without reload")
+_eng.beam_size = 5
+_eng.transcribe(np.zeros(16000, dtype=np.float32), beam_size=1)
+check(_eng._model.calls[-1]["beam_size"] == 1, "a per-call beam_size overrides the engine's")
 check(TranscriptionEngine().beam_size == DEFAULT_BEAM_SIZE, "engine default beam_size is DEFAULT_BEAM_SIZE")
 
 print("== Single instance (named mutex + show-window signal) ==")

@@ -28,6 +28,13 @@ def format_live_line(result, seg: dict) -> str:
     return f"[{ts}] {text}"
 
 
+def format_partial_line(result) -> str:
+    """Greyed in-progress line for a partial result; empty when it clears one."""
+    if not result.segments:
+        return ""
+    return format_live_line(result, {**result.segments[0], "text": result.text})
+
+
 def format_duration(seconds: float) -> str:
     """Format a total duration like '1h 23m' or '5m 30s'."""
     h = int(seconds // 3600)

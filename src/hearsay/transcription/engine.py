@@ -75,6 +75,7 @@ class TranscriptionEngine:
         audio: np.ndarray,
         chunk_index: int = 0,
         vad_filter: bool | None = None,
+        beam_size: int | None = None,
     ) -> TranscriptionResult:
         """Transcribe a float32 16kHz mono audio array.
 
@@ -85,6 +86,8 @@ class TranscriptionEngine:
                 call (None = use ``self.vad_filter``). Session utterances are
                 already cut at pauses, so they pass False; push-to-talk
                 passes True.
+            beam_size: Override the engine's beam size for this call (None =
+                ``self.beam_size``). Partials pass 1: greedy is fastest.
 
         Returns:
             TranscriptionResult with text and segment details.
@@ -94,7 +97,7 @@ class TranscriptionEngine:
 
         segments_iter, info = self._model.transcribe(
             audio,
-            beam_size=max(1, int(self.beam_size)),
+            beam_size=max(1, int(self.beam_size if beam_size is None else beam_size)),
             # Each job is independent audio; carrying the previous text
             # forward only invites repetition loops across utterances.
             condition_on_previous_text=False,

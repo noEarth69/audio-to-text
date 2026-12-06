@@ -80,7 +80,7 @@ Uninstall silently:
 
 Closing the window hides it to the tray; recording continues. Start/Stop in the window and the tray control the same session, and the source can't be changed while recording.
 
-In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech.
+In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech. While someone is speaking, a greyed line shows their words so far (updated about once a second); it is replaced by the final text when they pause. Greyed text is never saved to the transcript.
 
 ### Push-to-talk dictation
 

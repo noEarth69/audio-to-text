@@ -186,6 +186,11 @@ def _drop(job: Any, reason: str) -> None:
             log.warning("Job drop hook failed (%s)", reason, exc_info=True)
 
 
+def _tag_segments(result: TranscriptionResult, source: str) -> list[dict]:
+    """The result's non-empty segments, each tagged with its capture source."""
+    return [{**seg, "source": source} for seg in result.segments if seg["text"].strip()]
+
+
 def _call_safely(callback: Callable | None, *args: Any) -> None:
     if callback is None:
         return
@@ -277,8 +282,10 @@ class WorkerSession:
             utterance, finals_seen = self._latest_partial.pop(source)
             if self._closed or self._finals_by_source.get(source, 0) != finals_seen:
                 return
-        result = engine.transcribe(utterance.audio, vad_filter=False)
-        segments = [{**seg, "source": source} for seg in result.segments if seg["text"].strip()]
+        # Greedy: a partial is replaced anyway, and while it runs a final
+        # that arrives must wait, so it should be as quick as possible.
+        result = engine.transcribe(utterance.audio, vad_filter=False, beam_size=1)
+        segments = _tag_segments(result, source)
         with self._cond:
             if self._finals_by_source.get(source, 0) != finals_seen:
                 return  # a final arrived while this ran; it supersedes the partial
@@ -297,6 +304,11 @@ class WorkerSession:
             is_partial=True,
             source=source,
         ))
+
+    def _forget_partial(self, source: str) -> None:
+        """Its job was dropped (no model / worker stopping): nothing will run it."""
+        with self._cond:
+            self._latest_partial.pop(source, None)
 
     def _clear_partial(self, source: str) -> None:
         """A final for *source* produced no text: clear its partial on screen."""
@@ -319,10 +331,7 @@ class WorkerSession:
             # Already cut at pauses by the segmenter: Whisper's own VAD would
             # only trim the padding the segmenter deliberately kept.
             result = engine.transcribe(utterance.audio, chunk_index=index, vad_filter=False)
-            segments = [
-                {**seg, "source": source}
-                for seg in result.segments if seg["text"].strip()
-            ]
+            segments = _tag_segments(result, source)
 
             if source == AUDIO_SOURCE_SYSTEM and segments:
                 self._remember_system(utterance, result.text)
@@ -476,6 +485,5 @@ class _PartialJob:
             self._session._job_done()
 
     def dropped(self) -> None:
-        with self._session._cond:
-            self._session._latest_partial.pop(self._source, None)
+        self._session._forget_partial(self._source)
         self._session._job_done()

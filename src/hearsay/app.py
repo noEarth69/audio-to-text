@@ -22,7 +22,7 @@ from hearsay.constants import (
 from hearsay.dictation.hotkeys import PttKeyListener
 from hearsay.dictation.paster import Paster
 from hearsay.dictation.push_to_talk import Dictation, DictationController
-from hearsay.output.formatter import format_live_line
+from hearsay.output.formatter import format_live_line, format_partial_line
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine, TranscriptionResult
 from hearsay.transcription.worker import TranscriptionWorker, WorkerSession
@@ -593,11 +593,7 @@ class HearsayApp:
         if not self._window:
             return
         if result.is_partial:
-            line = ""
-            if result.segments:
-                first = result.segments[0]
-                line = format_live_line(result, {**first, "text": result.text})
-            self._window.set_partial(result.source, line)
+            self._window.set_partial(result.source, format_partial_line(result))
             return
         if result.source:
             self._window.set_partial(result.source, "")  # the final replaces it
