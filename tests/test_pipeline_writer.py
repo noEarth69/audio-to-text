@@ -31,7 +31,7 @@ import numpy as np
 
 from hearsay.audio.devices import AudioDevice, match_device_by_name
 from hearsay.audio.mic_service import MIC_OPEN_ATTEMPTS, MicService
-from hearsay.audio.recorder import _MicHold, _SilenceMonitor
+from hearsay.audio.recorder import _DictationOrder, _MicHold, _SilenceMonitor
 from hearsay.audio.segmenter import Utterance, UtteranceSegmenter
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
@@ -323,6 +323,41 @@ hold.add(m1)
 check(hold.release(system_busy_since=None) == [m1], "released when the system segmenter is idle")
 hold.add(m1)
 check(hold.release(system_busy_since=5.0, force=True) == [m1], "force releases everything (stop)")
+
+print("== Recorder: a dictation goes ahead of system speech that started after it ==")
+
+
+def sys_u(start, seconds=1.0):
+    return Utterance(AUDIO_SOURCE_SYSTEM, start, np.zeros(int(seconds * 16000), np.float32))
+
+
+order_o = _DictationOrder()
+early, during, across = sys_u(5.0, 6.0), sys_u(11.0), sys_u(13.5, 3.0)
+order_o.opened(10.0)                      # key pressed; dictation starts at 10 s
+check(not order_o.defer(early), "system speech that started before the dictation goes first")
+check(order_o.defer(during) and order_o.defer(across),
+      "system speech starting during (or running past) the dictation waits")
+check(not order_o.defer(Utterance(AUDIO_SOURCE_MIC, 12.0, np.zeros(16000, np.float32))),
+      "mic utterances are never deferred (the mic hold orders them)")
+check(order_o.placed() == [during, across], "deferred speech follows once the dictation is placed")
+check(not order_o.defer(sys_u(20.0)), "nothing deferred with no dictation pending")
+
+order_o.opened(10.0)
+order_o.opened(20.0)                      # a second dictation before the first is placed
+s15, s25 = sys_u(15.0), sys_u(25.0)
+order_o.defer(s15)
+order_o.defer(s25)
+check(order_o.placed() == [s15], "after the first dictation: only speech that started before the second")
+check(order_o.placed() == [s25], "after the second dictation: the rest")
+
+order_o.opened(30.0)
+s31 = sys_u(31.0)
+order_o.defer(s31)
+check(order_o.cancelled() == [s31], "a cancelled capture releases what it held back")
+order_o.opened(40.0)
+s41 = sys_u(41.0)
+order_o.defer(s41)
+check(order_o.drain() == [s41], "stop releases everything still deferred")
 
 print("== Worker + writer: Both-mode conversation ==")
 eng = FakeEngine()
@@ -934,14 +969,13 @@ player.play(0.8, 0.0)                 # ...ended by a pause
 player.play(0.8, 0.1)                 # speech running into the press
 press = time.monotonic()
 started_p = press - 0.3               # the dictation's pre-roll reaches back 0.3 s
-rec_p.gate_mic(True, started_p)
+rec_p.begin_dictation(started_p)
 player.play(1.0, 0.1)                 # dictated speech: must not become a Local utterance
 player.play(0.3, 0.0)
 released = time.monotonic()
-rec_p.gate_mic(False, released)
 dictation_p = Dictation(audio=np.zeros(int((released - started_p) * 16000), np.float32),
                         started=started_p, ended=released, text="Dictated.")
-rec_p.add_dictation(dictation_p)
+rec_p.end_dictation(released, dictation_p)
 player.play(0.8, 0.1)                 # ordinary speech again
 player.play(0.8, 0.0)
 check(_wait_for(lambda: len(got_p) == 4), f"4 utterances forwarded ({len(got_p)})")

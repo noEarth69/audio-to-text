@@ -81,7 +81,7 @@ class MarkdownWriter:
             return
 
         pieces: list[str] = []
-        marker = result.dictated  # once, before the dictation's first segment
+        marker_pending = result.dictated  # once, before the dictation's first segment
 
         for seg in result.segments:
             seg_text = seg["text"].strip()
@@ -100,12 +100,12 @@ class MarkdownWriter:
                 self._last_source = source
             elif self._last_segment_end is not None:
                 gap = seg_start - self._last_segment_end
-                new_paragraph = marker or self._last_dictated or gap >= PARAGRAPH_GAP_S
+                new_paragraph = marker_pending or self._last_dictated or gap >= PARAGRAPH_GAP_S
                 pieces.append("\n\n" if new_paragraph else " ")
 
-            if marker:
+            if marker_pending:
                 pieces.append(f"{DICTATED_MARKER} ")
-                marker = False
+                marker_pending = False
             pieces.append(seg_text)
             self._last_segment_end = result.window_start + seg["end"]
             self._last_dictated = result.dictated

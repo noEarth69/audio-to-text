@@ -204,18 +204,15 @@ class HearsayApp:
         recorder = self._recorder if self._recording else None
         self._ptt_recorder = recorder  # the same recorder gets the release
         if recorder is not None:
-            recorder.gate_mic(True, started_at)
+            recorder.begin_dictation(started_at)
 
     def _on_ptt_capture_end(self, dictation: Dictation | None) -> None:
         """Key-listener thread: ungate, and put a submitted dictation into the
         session's transcript (as Local, marked dictated). Outside a session a
         dictation is never written to disk."""
         recorder, self._ptt_recorder = self._ptt_recorder, None
-        if recorder is None:
-            return
-        recorder.gate_mic(False, dictation.ended if dictation else time.monotonic())
-        if dictation is not None:
-            recorder.add_dictation(dictation)
+        if recorder is not None:
+            recorder.end_dictation(dictation.ended if dictation else time.monotonic(), dictation)
 
     def _on_dictation_text(self, text: str) -> None:
         """Worker thread: paste the dictation and list it in the history."""

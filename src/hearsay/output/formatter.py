@@ -22,7 +22,7 @@ def format_live_line(result, seg: dict) -> str:
     """Format one segment for the live transcript, including its source label."""
     ts = format_timestamp(result.window_start + seg["start"])
     label = SOURCE_LABELS.get(seg.get("source", ""))
-    text = f"(dictated) {seg['text']}" if getattr(result, "dictated", False) else seg["text"]
+    text = f"(dictated) {seg['text']}" if result.dictated else seg["text"]
     if label:
         return f"[{ts}] [{label}] {text}"
     return f"[{ts}] {text}"

@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
@@ -103,6 +104,104 @@ class _MicHold:
                 keep.append(utt)
         self._held = keep
         return ready
+
+
+@dataclass
+class _PttEvent:
+    """A push-to-talk capture starting or ending (monotonic time ``at``).
+
+    Start: ``at`` is the capture's first sample (pre-roll included). End:
+    ``at`` is the key release; ``dictation`` is the submitted capture, or
+    None if it was cancelled.
+    """
+
+    at: float
+    starts: bool
+    dictation: Dictation | None = None
+
+
+class _PttInbox:
+    """Push-to-talk events from the key-listener thread to the recorder thread.
+
+    Kept in arrival order (each capture's start, then its end). Once closed
+    (recording stopped) nothing more is accepted.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._events: list[_PttEvent] = []
+        self._closed = False
+
+    def put(self, event: _PttEvent) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._events.append(event)
+            return True
+
+    def take(self, until: float | None) -> list[_PttEvent]:
+        """Pop the leading events at or before *until* (None = all)."""
+        with self._lock:
+            n = 0
+            while n < len(self._events) and (until is None or self._events[n].at <= until):
+                n += 1
+            due, self._events = self._events[:n], self._events[n:]
+        return due
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+class _DictationOrder:
+    """Keep each dictation ahead of system speech that started after it.
+
+    A system utterance is forwarded as soon as it ends, but a dictation only
+    once its key is released and any system speech overlapping it is out
+    (``_MicHold``). So while a dictation is pending — captured or held — any
+    system utterance starting at or after its start is deferred, and released
+    right after the dictation reaches the worker. Session-time seconds
+    throughout. Pure, so it unit-tests without devices.
+    """
+
+    def __init__(self) -> None:
+        self._pending: list[float] = []  # starts of dictations not yet forwarded
+        self._deferred: list[Utterance] = []
+
+    def opened(self, start: float) -> None:
+        """A capture began at *start*."""
+        self._pending.append(start)
+
+    def cancelled(self) -> list[Utterance]:
+        """The newest capture ended without a dictation; returns what may go now."""
+        if self._pending:
+            self._pending.pop()
+        return self._due()
+
+    def defer(self, utterance: Utterance) -> bool:
+        """Keep *utterance* back if it must follow a pending dictation."""
+        if (utterance.source == AUDIO_SOURCE_SYSTEM and self._pending
+                and utterance.wall_start >= self._pending[0]):
+            self._deferred.append(utterance)
+            return True
+        return False
+
+    def placed(self) -> list[Utterance]:
+        """The oldest pending dictation was forwarded; returns what may go now."""
+        if self._pending:
+            self._pending.pop(0)
+        return self._due()
+
+    def drain(self) -> list[Utterance]:
+        """Recording stopped: everything still deferred, in order."""
+        self._pending.clear()
+        return self._due()
+
+    def _due(self) -> list[Utterance]:
+        limit = self._pending[0] if self._pending else float("inf")
+        due = [u for u in self._deferred if u.wall_start < limit]
+        self._deferred = [u for u in self._deferred if u.wall_start >= limit]
+        return due
 
 
 class _SilenceMonitor:
@@ -205,53 +304,26 @@ class AudioRecorder(StoppableThread):
         self.on_fatal = on_fatal
         self.on_no_audio = on_no_audio
         self.speech_prob_factory = speech_prob_factory
-        # Push-to-talk input from the key-listener thread, consumed by _capture
-        self._ptt_lock = threading.Lock()
-        self._gate_events: list[tuple[float, bool]] = []  # (monotonic time, gated)
-        self._dictations: list[Dictation] = []
-        self._ptt_closed = False
+        self._ptt = _PttInbox()
 
-    # ── Push-to-talk (any thread) ──────────────────────────────────
+    # ── Push-to-talk (any thread; quick, never blocks) ─────────────
 
-    def gate_mic(self, gated: bool, at: float) -> None:
-        """Start (``gated=True``) or stop gating the mic segmenter.
+    def begin_dictation(self, started_at: float) -> None:
+        """A push-to-talk capture began; ``started_at`` (monotonic) is its first
+        sample, pre-roll included.
 
-        ``at`` is monotonic time: on gate-on, the dictation's first sample
-        (pre-roll included) — mic speech before it is still transcribed, from
-        it onwards the dictation owns the audio; on gate-off, the key release.
-        Applied in capture-time order on the recorder thread. System audio is
-        never gated.
+        The mic segmenter is gated from then on: mic speech before it is still
+        transcribed, from it onwards the dictation owns the audio. Applied in
+        capture-time order on the recorder thread. System audio is never gated.
         """
-        with self._ptt_lock:
-            self._gate_events.append((at, gated))
+        self._ptt.put(_PttEvent(started_at, starts=True))
 
-    def add_dictation(self, dictation: Dictation) -> None:
-        """Place a push-to-talk dictation in this session's utterance stream.
-
-        It is forwarded as a dictated Local utterance at its wall-clock
-        position, held like mic speech until overlapping system speech is out.
-        """
-        with self._ptt_lock:
-            if not self._ptt_closed:
-                self._dictations.append(dictation)
-                return
-        log.warning("Recording already stopped; dictation not added to the transcript")
-
-    def _take_gate_events(self, until: float | None) -> list[tuple[float, bool]]:
-        """Pop the gate events at or before *until* (None = all), oldest first."""
-        with self._ptt_lock:
-            if until is None:
-                due, self._gate_events = self._gate_events, []
-            else:
-                due = [e for e in self._gate_events if e[0] <= until]
-                self._gate_events = [e for e in self._gate_events if e[0] > until]
-        return sorted(due, key=lambda e: e[0])
-
-    def _take_dictations(self, close: bool = False) -> list[Dictation]:
-        with self._ptt_lock:
-            taken, self._dictations = self._dictations, []
-            self._ptt_closed = self._ptt_closed or close
-        return taken
+    def end_dictation(self, ended_at: float, dictation: Dictation | None) -> None:
+        """The capture ended at ``ended_at`` (monotonic key release): ungate the
+        mic and, unless it was cancelled (None), place *dictation* in the
+        session as a dictated Local utterance at its wall-clock position."""
+        if not self._ptt.put(_PttEvent(ended_at, starts=False, dictation=dictation)) and dictation:
+            log.warning("Recording already stopped; dictation not added to the transcript")
 
     def run(self) -> None:
         log.info("AudioRecorder started (source=%s)", self.source)
@@ -485,32 +557,58 @@ class AudioRecorder(StoppableThread):
             make_prob = SileroSpeechProb
 
         hold = _MicHold()
+        order = _DictationOrder()
         has_system = any(f.source == AUDIO_SOURCE_SYSTEM for f in feeds)
 
+        def forward(utterance: Utterance) -> None:
+            self._forward(utterance)
+            if utterance.dictated:
+                for later in order.placed():
+                    self._forward(later)
+
         def route(utterance: Utterance) -> None:
+            if order.defer(utterance):
+                return
             if has_system and utterance.source == AUDIO_SOURCE_MIC:
                 hold.add(utterance)
             else:
-                self._forward(utterance)
+                forward(utterance)
 
         segmenters = {
             f.source: UtteranceSegmenter(f.source, on_utterance=route, speech_prob=make_prob())
             for f in feeds
         }
         system_seg = segmenters.get(AUDIO_SOURCE_SYSTEM)
+        mic_seg = segmenters.get(AUDIO_SOURCE_MIC)
 
         def release(force: bool = False) -> None:
             busy = system_seg.utterance_start if system_seg is not None else None
             for utterance in hold.release(busy, force=force):
-                self._forward(utterance)
+                forward(utterance)
 
-        def place_dictations(close: bool = False) -> None:
-            for d in self._take_dictations(close):
+        def apply_ptt(until: float | None) -> None:
+            """Act on the push-to-talk events due by *until* (monotonic; None = all)."""
+            for event in self._ptt.take(until):
+                at = event.at - session_start
+                log.debug("Push-to-talk capture %s at %.2fs",
+                          "started" if event.starts else "ended", at)
+                if event.starts:
+                    order.opened(at)
+                    if mic_seg is not None:
+                        mic_seg.set_gated(True, cutoff=at)
+                    continue
+                if mic_seg is not None:
+                    mic_seg.set_gated(False)
+                dictation = event.dictation
+                if dictation is None:
+                    for later in order.cancelled():
+                        self._forward(later)
+                    continue
                 route(Utterance(
                     source=AUDIO_SOURCE_MIC,
-                    wall_start=d.started - session_start,
-                    audio=d.audio,
-                    dictation=d,
+                    wall_start=dictation.started - session_start,
+                    audio=dictation.audio,
+                    dictation=dictation,
                 ))
 
         dead_warned: set[int] = set()
@@ -521,8 +619,8 @@ class AudioRecorder(StoppableThread):
             while not self.stopped():
                 self.wait(timeout=_POLL_S)
                 now = time.monotonic()
-                self._pump(feeds, segmenters, silence, session_start, now)
-                place_dictations()
+                self._pump(feeds, segmenters, silence, session_start, now, apply_ptt)
+                apply_ptt(now)
                 release()
 
                 for i, is_alive in enumerate(alive_checks):
@@ -548,19 +646,23 @@ class AudioRecorder(StoppableThread):
                         log.error("on_no_audio callback failed", exc_info=True)
         finally:
             # Flush in-progress utterances so the tail of the recording isn't lost.
-            self._pump(feeds, segmenters, silence, session_start, None)
-            place_dictations(close=True)
+            self._pump(feeds, segmenters, silence, session_start, None, apply_ptt)
+            self._ptt.close()
+            apply_ptt(None)
             for seg in segmenters.values():
                 seg.flush()
             release(force=True)
+            for later in order.drain():  # e.g. stopped while the key was held
+                self._forward(later)
 
+    @staticmethod
     def _pump(
-        self,
         feeds: list[_SourceFeed],
         segmenters: dict[str, UtteranceSegmenter],
         silence: _SilenceMonitor,
         session_start: float,
         now: float | None,
+        before_mic_block: Callable[[float], None],
     ) -> None:
         """Feed each source's queued blocks to its segmenter (system first).
 
@@ -568,32 +670,22 @@ class AudioRecorder(StoppableThread):
         ``now`` given, time the stream did not deliver counts as silence, so a
         loopback that goes quiet still ends its utterance.
 
-        Push-to-talk gate events apply to the mic segmenter before the first
-        block captured after them; ``now=None`` (stop) applies all that remain.
+        ``before_mic_block(stamp)`` runs before each mic block, so push-to-talk
+        events apply to the mic segmenter in capture-time order.
         """
         for feed in feeds:
             seg = segmenters[feed.source]
-            gates = feed.source == AUDIO_SOURCE_MIC
+            is_mic = feed.source == AUDIO_SOURCE_MIC
             for stamp, block in feed.drain():
-                if gates:
-                    self._apply_gates(seg, stamp, session_start)
+                if is_mic:
+                    before_mic_block(stamp)
                 if len(block):
                     rms = float(np.sqrt(np.mean(np.square(block, dtype=np.float64))))
                     if rms >= SILENCE_RMS_FLOOR:
                         silence.note_audio(stamp)
                 seg.feed(block, end_time=stamp - session_start)
-            if gates:
-                self._apply_gates(seg, now, session_start)
             if now is not None:
                 seg.advance_to(now - session_start)
-
-    def _apply_gates(
-        self, seg: UtteranceSegmenter, until: float | None, session_start: float,
-    ) -> None:
-        for at, gated in self._take_gate_events(until):
-            log.debug("Mic segmenter %s at %.2fs", "gated" if gated else "ungated",
-                      at - session_start)
-            seg.set_gated(gated, cutoff=at - session_start)
 
     def _forward(self, utterance: Utterance) -> None:
         log.debug(

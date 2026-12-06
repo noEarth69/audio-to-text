@@ -175,10 +175,6 @@ class UtteranceSegmenter:
         """Wall time up to which audio has been received."""
         return self._t + len(self._pending) / self._sr
 
-    @property
-    def gated(self) -> bool:
-        return self._gated
-
     def set_gated(self, gated: bool, cutoff: float | None = None) -> None:
         """Start or stop dropping audio while push-to-talk owns the mic.
 
