@@ -7,8 +7,12 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from hearsay.constants import DICTATED_MARKER, PARAGRAPH_GAP_S, SOURCE_LABELS
+from hearsay.constants import DICTATED_MARKER, SOURCE_LABELS
 from hearsay.output.formatter import (
+    BREAK_LABEL,
+    BREAK_PARAGRAPH,
+    BREAK_SPACE,
+    ParagraphBreaks,
     clean_transcript_text,
     make_title,
 )
@@ -41,10 +45,8 @@ class MarkdownWriter:
         self._header_written = False
         self._body_written = False
 
-        # Wall-clock end of the last written segment, for gap-based paragraph breaks
-        self._last_segment_end: float | None = None
-        self._last_source: str | None = None
-        self._last_dictated = False
+        # Labels and paragraph breaks (shared with the live view)
+        self._breaks = ParagraphBreaks()
         self._language: str = "en"
 
     @property
@@ -90,28 +92,28 @@ class MarkdownWriter:
             seg_text = seg["text"].strip()
             if not seg_text:
                 continue
-            seg_start = result.window_start + seg["start"]
             source = seg.get("source")
+            kind = self._breaks.place(
+                source,
+                result.window_start + seg["start"],
+                result.window_start + seg["end"],
+                dictated=result.dictated,
+                opens_dictation=marker_pending,
+            )
 
-            if source and source != self._last_source:
+            if kind == BREAK_LABEL:
                 label = SOURCE_LABELS.get(source, source.title())
                 first = not self._body_written and not pieces
-                pieces.append(
-                    ("" if first else "\n\n")
-                    + f"**{label}:** "
-                )
-                self._last_source = source
-            elif self._last_segment_end is not None:
-                gap = seg_start - self._last_segment_end
-                new_paragraph = marker_pending or self._last_dictated or gap >= PARAGRAPH_GAP_S
-                pieces.append("\n\n" if new_paragraph else " ")
+                pieces.append(("" if first else "\n\n") + f"**{label}:** ")
+            elif kind == BREAK_PARAGRAPH:
+                pieces.append("\n\n")
+            elif kind == BREAK_SPACE:
+                pieces.append(" ")
 
             if marker_pending:
                 pieces.append(f"{DICTATED_MARKER} ")
                 marker_pending = False
             pieces.append(seg_text)
-            self._last_segment_end = result.window_start + seg["end"]
-            self._last_dictated = result.dictated
 
         if pieces:
             with open(self.file_path, "a", encoding="utf-8") as f:
@@ -126,7 +128,7 @@ class MarkdownWriter:
         if not text:
             return
         with open(self.file_path, "a", encoding="utf-8") as f:
-            if self._last_segment_end is not None:
+            if self._breaks.last_end is not None:
                 f.write(" ")
             f.write(text)
         self._body_written = True

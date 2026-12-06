@@ -16,6 +16,8 @@ from hearsay.constants import (
     AUDIO_SOURCE_SYSTEM,
 )
 from hearsay.dictation.push_to_talk import PTT_RECORDING, PTT_TRANSCRIBING
+from hearsay.output.live_layout import LiveLayout
+from hearsay.transcription.engine import TranscriptionResult
 from hearsay.ui.window_icon import apply_window_icon
 
 log = logging.getLogger(__name__)
@@ -31,8 +33,8 @@ _LABEL_TO_SOURCE = {label: source for source, label in _SOURCE_LABELS.items()}
 
 _PTT_RED = "#dc3232"
 
-# Greyed in-progress (partial) lines sit after this mark, at the end of the
-# transcript; final lines are inserted before it.
+# Greyed in-progress (partial) text sits after this mark, at the end of the
+# transcript; final text is inserted before it.
 _PARTIAL_MARK = "partial_start"
 _PARTIAL_TAG = "partial"
 
@@ -126,7 +128,7 @@ class MainWindow(ctk.CTkToplevel):
         )
         self._textbox.pack(fill="both", expand=True, padx=10, pady=(8, 5))
         self._textbox.tag_config(_PARTIAL_TAG, foreground="gray")
-        self._partials: dict[str, str] = {}  # source -> greyed line
+        self._layout = LiveLayout()  # paragraphs + greyed text of the current session
         self._reset_partial_mark()
 
         # --- Dictation history (push-to-talk; in memory only) ---
@@ -265,51 +267,37 @@ class MainWindow(ctk.CTkToplevel):
         self._textbox.mark_set(_PARTIAL_MARK, "end-1c")
         self._textbox.mark_gravity(_PARTIAL_MARK, "left")
 
-    def _append(self, text: str) -> None:
-        """Insert final text before the greyed partial lines, then redraw them."""
+    def _write(self, final_text: str, greyed: str) -> None:
+        """Append *final_text* before the greyed region, then redraw it as *greyed*."""
         self._textbox.configure(state="normal")
         self._textbox.delete(_PARTIAL_MARK, "end-1c")
-        self._textbox.insert("end", text)
+        self._textbox.insert("end", final_text)
         self._reset_partial_mark()
-        for line in self._partials.values():
-            self._textbox.insert("end", line + "\n", _PARTIAL_TAG)
+        if greyed:
+            self._textbox.insert("end", greyed, _PARTIAL_TAG)
         self._textbox.configure(state="disabled")
         if self._autoscroll.get():
             self._textbox.see("end")
 
-    def append_text(self, text: str) -> None:
-        """Append a final line to the transcript view."""
-        self._append(text + "\n")
+    def show_result(self, result: TranscriptionResult) -> None:
+        """Show a session result: a final joins the paragraphs (replacing its
+        source's greyed text); a partial updates the greyed text."""
+        if result.is_partial:
+            self._write("", self._layout.partial(result))
+        else:
+            self._write(self._layout.final(result), self._layout.greyed())
 
-    def set_partial(self, source: str, line: str) -> None:
-        """Show *line* greyed as *source*'s in-progress text; empty clears it.
-
-        Each source has at most one partial line, kept below the final text
-        and replaced in place by its next partial; the app clears it when the
-        source's final arrives.
-        """
-        if line:
-            self._partials[source] = line
-        elif self._partials.pop(source, None) is None:
-            return
-        self._append("")
-
-    def clear_partials(self) -> None:
-        """Drop every greyed line (e.g. the session ended)."""
-        if self._partials:
-            self._partials.clear()
-            self._append("")
-
-    def append_separator(self, timestamp: str) -> None:
-        """Insert a visual divider marking the end of a recording session."""
-        self._append(f"\n--- Recording ended at {timestamp} ---\n\n")
+    def end_session(self, timestamp: str) -> None:
+        """Drop greyed text and insert a divider marking the end of a session."""
+        self._layout = LiveLayout()
+        self._write(f"\n\n--- Recording ended at {timestamp} ---\n\n", "")
 
     def clear(self) -> None:
         """Clear all transcript text."""
         self._textbox.configure(state="normal")
         self._textbox.delete("1.0", "end")
         self._textbox.configure(state="disabled")
-        self._partials.clear()
+        self._layout = LiveLayout()
         self._reset_partial_mark()
 
     # --- Visibility ---

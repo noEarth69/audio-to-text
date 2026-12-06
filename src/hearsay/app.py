@@ -22,7 +22,6 @@ from hearsay.constants import (
 from hearsay.dictation.hotkeys import PttKeyListener
 from hearsay.dictation.paster import Paster
 from hearsay.dictation.push_to_talk import Dictation, DictationController
-from hearsay.output.formatter import format_live_line, format_partial_line
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine, TranscriptionResult
 from hearsay.transcription.worker import TranscriptionWorker, WorkerSession
@@ -549,8 +548,7 @@ class HearsayApp:
 
     def _finish_teardown_ui(self, end_time: str, final_status: str) -> None:
         if self._window:
-            self._window.clear_partials()
-            self._window.append_separator(end_time)
+            self._window.end_session(end_time)
         if not self._recording:
             self._set_status(final_status)
 
@@ -590,15 +588,8 @@ class HearsayApp:
             self._window.set_status(text)
 
     def _show_result(self, result: TranscriptionResult) -> None:
-        if not self._window:
-            return
-        if result.is_partial:
-            self._window.set_partial(result.source, format_partial_line(result))
-            return
-        if result.source:
-            self._window.set_partial(result.source, "")  # the final replaces it
-        for seg in result.segments:
-            self._window.append_text(format_live_line(result, seg))
+        if self._window:
+            self._window.show_result(result)
 
     def request_show_window(self) -> None:
         """Show the main window; safe from any thread (a second launch calls this)."""

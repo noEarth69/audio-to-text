@@ -542,10 +542,6 @@ check(body_d == (
     "**Local:** *(dictated)* Thanks for the call.\n\n"
     "*(dictated)* Follow up next week."
 ), "dictations are Local paragraphs marked *(dictated)*; labels intact after post-processing")
-from hearsay.output.formatter import format_live_line  # noqa: E402
-_live = result(AUDIO_SOURCE_MIC, 64.0, 66.0, "Noted.", dictated=True)
-check(format_live_line(_live, _live.segments[0]) == "[1:04] [Local] (dictated) Noted.",
-      "live transcript line marks the dictation too")
 
 print("== Writer: empty session ==")
 writer3 = MarkdownWriter(OUT, title="Test Empty")
@@ -1346,6 +1342,63 @@ check([(r.text, r.is_partial, r.source) for r in res12] == [("", True, AUDIO_SOU
       f"shown emits nothing ({[(r.text, r.is_partial, r.source) for r in res12]})")
 worker12.stop()
 worker12.join(timeout=5)
+
+print("== Live view: paragraphs like the transcript, greyed text inline ==")
+from hearsay.output.live_layout import LiveLayout  # noqa: E402
+
+
+def fin(source, start, pieces, dictated=False):
+    """A final result; pieces are (offset_start, offset_end, text) within it."""
+    return TranscriptionResult(
+        text=" ".join(t for _, _, t in pieces),
+        segments=[{"start": a, "end": b, "text": t, "source": source} for a, b, t in pieces],
+        language="en", language_probability=1.0, chunk_index=0,
+        window_start=start, dictated=dictated, source=source,
+    )
+
+
+def grey(source, start, text):
+    r = fin(source, start, [(0.0, 1.0, text)] if text else [])
+    r.is_partial = True
+    r.text = text
+    return r
+
+
+R, L = AUDIO_SOURCE_SYSTEM, AUDIO_SOURCE_MIC
+lay = LiveLayout()
+check(lay.final(fin(R, 12.0, [(0.0, 3.5, "In the previous exercise,"), (3.5, 7.0, "we saw"),
+                              (7.0, 13.0, "a lot of steps.")]))
+      == "[0:12] [Remote] In the previous exercise, we saw a lot of steps.",
+      "Whisper's pieces of one utterance flow into one paragraph under one timestamp")
+check(lay.final(fin(R, 25.5, [(0.0, 3.0, "The main thing")])) == " The main thing",
+      "the same speaker after a short pause continues the paragraph")
+check(lay.partial(grey(R, 29.0, "are those permission")) == " are those permission",
+      "greyed text continues inline at the end of the speaker's paragraph")
+check(lay.partial(grey(L, 30.0, "well I")) == " are those permission\n\n[0:30] [Local] well I",
+      "the other side's greyed text opens its own paragraph below")
+check(lay.partial(grey(R, 29.0, "are those permission requests"))
+      == " are those permission requests\n\n[0:30] [Local] well I",
+      "a newer partial replaces its source's greyed text in place")
+check(lay.final(fin(R, 29.0, [(0.0, 4.0, "are those permission requests,")]))
+      == " are those permission requests,",
+      "the final lands where its greyed text was")
+check(lay.greyed() == "\n\n[0:30] [Local] well I", "only the other side's greyed text remains")
+check(lay.final(fin(L, 30.0, [(0.0, 1.5, "Well, I think so.")]))
+      == "\n\n[0:30] [Local] Well, I think so." and lay.greyed() == "",
+      "a speaker switch starts a new timestamped paragraph; its greyed text is gone")
+check(lay.final(fin(L, 40.0, [(0.0, 1.0, "Later.")])) == "\n\n[0:40] [Local] Later.",
+      "a 2 s+ pause starts a new timestamped paragraph")
+check(lay.partial(grey(L, 45.0, "after a pause")) == "\n\n[0:45] [Local] after a pause",
+      "greyed text after a 2 s+ pause opens a new paragraph too")
+check(lay.partial(grey(L, 45.0, "")) == "", "an empty partial clears that source's greyed text")
+check(lay.final(fin(L, 41.2, [(0.0, 1.0, "Noted.")], dictated=True))
+      == "\n\n[0:41] [Local] (dictated) Noted.",
+      "a dictation is its own paragraph, marked (dictated)")
+check(lay.final(fin(L, 42.5, [(0.0, 1.0, "Next.")])) == "\n\n[0:42] [Local] Next.",
+      "speech after a dictation starts a new paragraph")
+lay2 = LiveLayout()
+check(lay2.partial(grey(R, 3.0, "hello")) == "[0:03] [Remote] hello",
+      "first greyed text of a session needs no blank line before it")
 
 print("== Writer: partials never reach the markdown file ==")
 w_p = MarkdownWriter(OUT, title="Partials")

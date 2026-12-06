@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from hearsay.constants import SOURCE_LABELS
+from hearsay.constants import PARAGRAPH_GAP_S, SOURCE_LABELS
 
 
 def format_timestamp(seconds: float) -> str:
@@ -18,21 +18,59 @@ def format_timestamp(seconds: float) -> str:
     return f"{m}:{s:02d}"
 
 
-def format_live_line(result, seg: dict) -> str:
-    """Format one segment for the live transcript, including its source label."""
-    ts = format_timestamp(result.window_start + seg["start"])
-    label = SOURCE_LABELS.get(seg.get("source", ""))
-    text = f"(dictated) {seg['text']}" if result.dictated else seg["text"]
-    if label:
-        return f"[{ts}] [{label}] {text}"
-    return f"[{ts}] {text}"
+BREAK_NONE = "none"            # very first text, no source: nothing before it
+BREAK_SPACE = "space"          # continues the current paragraph
+BREAK_PARAGRAPH = "paragraph"  # same source, new paragraph
+BREAK_LABEL = "label"          # source switch: new paragraph with a speaker label
 
 
-def format_partial_line(result) -> str:
-    """Greyed in-progress line for a partial result; empty when it clears one."""
-    if not result.segments:
-        return ""
-    return format_live_line(result, {**result.segments[0], "text": result.text})
+class ParagraphBreaks:
+    """Where each piece of transcript text starts relative to the one before.
+
+    Shared by the markdown transcript and the live view so both break the
+    same way: a source switch gets a label; within a source, a
+    ``PARAGRAPH_GAP_S`` pause or a push-to-talk dictation (which is its own
+    paragraph, as is the speech after it) starts a new paragraph; anything
+    else continues the paragraph. Times are wall-clock session seconds.
+    """
+
+    def __init__(self) -> None:
+        self._last_source: str | None = None
+        self._last_end: float | None = None
+        self._last_dictated = False
+
+    @property
+    def last_end(self) -> float | None:
+        """Wall-clock end of the last placed piece (None before the first)."""
+        return self._last_end
+
+    def peek(self, source: str | None, start: float, opens_dictation: bool = False) -> str:
+        """The break a piece starting at *start* would get (state unchanged)."""
+        if source and source != self._last_source:
+            return BREAK_LABEL
+        if self._last_end is None:
+            return BREAK_NONE
+        if (opens_dictation or self._last_dictated
+                or start - self._last_end >= PARAGRAPH_GAP_S):
+            return BREAK_PARAGRAPH
+        return BREAK_SPACE
+
+    def place(self, source: str | None, start: float, end: float,
+              dictated: bool = False, opens_dictation: bool = False) -> str:
+        """Record a piece and return its break (see ``peek``)."""
+        kind = self.peek(source, start, opens_dictation)
+        if source:
+            self._last_source = source
+        self._last_end = end
+        self._last_dictated = dictated
+        return kind
+
+
+def format_live_header(source: str | None, start: float) -> str:
+    """Opening of a live-view paragraph: ``[m:ss] [Label] ``."""
+    ts = format_timestamp(start)
+    label = SOURCE_LABELS.get(source or "")
+    return f"[{ts}] [{label}] " if label else f"[{ts}] "
 
 
 def format_duration(seconds: float) -> str:
