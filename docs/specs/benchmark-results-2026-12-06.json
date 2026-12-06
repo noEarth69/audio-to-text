@@ -1,0 +1,1682 @@
+[
+  {
+    "set": "tts",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 1.766982500004815,
+    "peak_vram_mib": 729.0,
+    "lengths": {
+      "3": {
+        "median": 0.13598859999910928,
+        "p90": 0.16186637000355403,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.172820399995544,
+        "p90": 0.2532647099927999,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.40980119998857845,
+        "p90": 0.4879210800048895,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 1.766982500004815,
+    "peak_vram_mib": 729.0,
+    "lengths": {
+      "3": {
+        "median": 0.16282564999710303,
+        "p90": 0.20809379001439082,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.22380550000525545,
+        "p90": 0.3451185500016436,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5563088500057347,
+        "p90": 0.6395450499869184,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone any questions so far. Let's take a short break. I'll follow up by email Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.1265133999986574,
+    "peak_vram_mib": 2073.0,
+    "lengths": {
+      "3": {
+        "median": 0.2872376499872189,
+        "p90": 0.3413440900068963,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.38045184999646153,
+        "p90": 0.49573914000065994,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.8420999999943888,
+        "p90": 0.8989819400041597,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks, everyone any questions so far. Let's take a short break. I'll follow up by email Can you hear me now? Let's get started. I'll share my screen. That sounds good to me who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.1265133999986574,
+    "peak_vram_mib": 2073.0,
+    "lengths": {
+      "3": {
+        "median": 0.32429779999074526,
+        "p90": 0.43523069999937436,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.45066489999589976,
+        "p90": 0.6483158200018806,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "our customers keep asking for a simpler way to export their reports",
+          "Before we decide I would like to hear what the support team thinks about this change",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.9482837499963352,
+        "p90": 1.0887776399875293,
+        "wer": 0.0,
+        "texts": [
+          "can you hear me now let's get started I'll share my screen that sounds good to me who is taking notes today we should ship it on Friday please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double-check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks, everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "please send me the slides I think we're out of time the build failed again last night because the test server ran out of disk space our customers keep asking for a simpler way to export their reports"
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.4575194000208285,
+    "peak_vram_mib": 2329.0,
+    "lengths": {
+      "3": {
+        "median": 0.3235065499902703,
+        "p90": 0.34157784999988505,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.3568955500231823,
+        "p90": 0.3988016900024377,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.4684778999944683,
+        "p90": 0.526413030011463,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.4575194000208285,
+    "peak_vram_mib": 2329.0,
+    "lengths": {
+      "3": {
+        "median": 0.3432064999942668,
+        "p90": 0.3863967800163664,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.40623365000647027,
+        "p90": 0.47682906999252733,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "we need a clear owner for the migration, otherwise it will slip again"
+        ]
+      },
+      "15": {
+        "median": 0.6269094999879599,
+        "p90": 0.7382900099968537,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.4582202000019606,
+    "peak_vram_mib": 2201.0,
+    "lengths": {
+      "3": {
+        "median": 0.3136953000066569,
+        "p90": 0.321423500002129,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.33470399999350775,
+        "p90": 0.3765635700110579,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.4209179000026779,
+        "p90": 0.45586033001600296,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.4582202000019606,
+    "peak_vram_mib": 2201.0,
+    "lengths": {
+      "3": {
+        "median": 0.336989449991961,
+        "p90": 0.3697569599869894,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.37278509998577647,
+        "p90": 0.44134612000780177,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5109627499914495,
+        "p90": 0.6489210300002014,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 1,
+    "load_s": 2.298134199983906,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.4232741000014357,
+        "p90": 2.492507620001561,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 2.2996327499859035,
+        "p90": 2.603820859995903,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 3.1062608499923954,
+        "p90": 3.363655159989139,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today? We should ship it on Friday Please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides I think we're out of time The build failed again last night because the test server ran out of disk space Our customers keep asking for a simpler way to export their reports"
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 5,
+    "load_s": 2.298134199983906,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.32179115001054,
+        "p90": 2.5379768299957504,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 2.501526850013761,
+        "p90": 2.7640890400041824,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 3.1933888000057777,
+        "p90": 3.4865166400035377,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today? We should ship it on Friday Please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone any questions so far. Let's take a short break. I'll follow up by email Can you hear me now? Let's get started. I'll share my screen. That sounds good to me Who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 1.792110699985642,
+    "peak_vram_mib": 728.0,
+    "lengths": {
+      "3": {
+        "median": 0.12150470000051428,
+        "p90": 0.1616387999849394,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.18359489999420475,
+        "p90": 0.24863191000185905,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.413411850007833,
+        "p90": 0.5199291000142693,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 1.792110699985642,
+    "peak_vram_mib": 728.0,
+    "lengths": {
+      "3": {
+        "median": 0.16079040001204703,
+        "p90": 0.2290912099968409,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.24114125000778586,
+        "p90": 0.3770137300074566,
+        "wer": 0.01639344262295082,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5207453499897383,
+        "p90": 0.6631305599963525,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "if the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double-check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "thanks everyone any questions so far let's take a short break I'll follow up by email can you hear me now let's get started I'll share my screen that sounds good to me who is taking notes today we should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.3308026999875437,
+    "peak_vram_mib": 2141.0,
+    "lengths": {
+      "3": {
+        "median": 0.29738519999955315,
+        "p90": 0.34777055000304247,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.3946492499962915,
+        "p90": 0.5105262899945956,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.813393399992492,
+        "p90": 0.9931025400030193,
+        "wer": 0.005952380952380952,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month. But I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.3308026999875437,
+    "peak_vram_mib": 2141.0,
+    "lengths": {
+      "3": {
+        "median": 0.3608602000022074,
+        "p90": 0.4436396500037517,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.46365389999118634,
+        "p90": 0.6457180799887282,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide I would like to hear what the support team thinks about this change",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 1.0686947999929544,
+        "p90": 1.2124056899920106,
+        "wer": 0.005952380952380952,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone any questions so far. Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.8388276000041515,
+    "peak_vram_mib": 2328.0,
+    "lengths": {
+      "3": {
+        "median": 0.3131277499924181,
+        "p90": 0.33208395999972706,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.3544486000027973,
+        "p90": 0.38802272999309934,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.45705399999860674,
+        "p90": 0.5226434400043217,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.8388276000041515,
+    "peak_vram_mib": 2328.0,
+    "lengths": {
+      "3": {
+        "median": 0.34378310000465717,
+        "p90": 0.382888149988139,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.39915534999454394,
+        "p90": 0.49414215998549477,
+        "wer": 0.0,
+        "texts": [
+          "can you hear me now let's get started i'll share my screen that sounds good to me who is taking notes today",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5710777999920538,
+        "p90": 0.7628547699918272,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double-check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.4421052999969106,
+    "peak_vram_mib": 2204.0,
+    "lengths": {
+      "3": {
+        "median": 0.309261050002533,
+        "p90": 0.3240724699891871,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.3522726500086719,
+        "p90": 0.3762639599881368,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.4086327999975765,
+        "p90": 0.48144469998660494,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.4421052999969106,
+    "peak_vram_mib": 2262.0,
+    "lengths": {
+      "3": {
+        "median": 0.36844700000074226,
+        "p90": 0.42658113000215964,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.37547844999062363,
+        "p90": 0.44353671999997457,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5359840499877464,
+        "p90": 0.7767640699923504,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 1,
+    "load_s": 2.4648776999965776,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.9403399000148056,
+        "p90": 3.1935808699898187,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started!",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 2.6679882999887923,
+        "p90": 2.8728812099987406,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 3.166239099984523,
+        "p90": 3.4108366699976616,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 10dB",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 5,
+    "load_s": 2.4648776999965776,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.5996365000173682,
+        "p90": 2.660555770000792,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started!",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 3.1982194000011077,
+        "p90": 3.4191618499928156,
+        "wer": 0.01639344262295082,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 4.380820450009196,
+        "p90": 4.8574193499865945,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double-check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "thanks everyone any questions so far let's take a short break I'll follow up by email can you hear me now let's get started I'll share my screen that sounds good to me who is taking notes today we should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 2.3400303999951575,
+    "peak_vram_mib": 729.0,
+    "lengths": {
+      "3": {
+        "median": 0.17851705000794027,
+        "p90": 0.22263144998869394,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.2742201000073692,
+        "p90": 0.31281623000104447,
+        "wer": 0.03278688524590164,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float had the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5159128499944927,
+        "p90": 0.6007705299998634,
+        "wer": 0.01488095238095238,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised to fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet? Because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without using anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "small.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 2.3400303999951575,
+    "peak_vram_mib": 729.0,
+    "lengths": {
+      "3": {
+        "median": 0.2259856999880867,
+        "p90": 0.28497110001335385,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.33058245001302566,
+        "p90": 0.44974293000122995,
+        "wer": 0.03278688524590164,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float had the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.71210715000052,
+        "p90": 0.8509195000049657,
+        "wer": 0.01488095238095238,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today? We should ship it on Friday Please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised to fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without using anything.",
+          "Thanks everyone any questions so far. Let's take a short break. I'll follow up by email Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 3.958011200011242,
+    "peak_vram_mib": 2104.0,
+    "lengths": {
+      "3": {
+        "median": 0.3346530499838991,
+        "p90": 0.38766070998390206,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.4837415499932831,
+        "p90": 0.8263945800048532,
+        "wer": 0.01639344262295082,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding cloak have the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.9923073499958264,
+        "p90": 1.2305643000057898,
+        "wer": 0.011904761904761904,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding cloak has the number of abandoned sign-ups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month. But I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet? Because the totals on the second tab do not match the summary we sent to Finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "medium.en",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 3.958011200011242,
+    "peak_vram_mib": 2104.0,
+    "lengths": {
+      "3": {
+        "median": 0.382921249998617,
+        "p90": 0.5167730900109746,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.5362770000065211,
+        "p90": 0.807539249988622,
+        "wer": 0.03278688524590164,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "the build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide I would like to hear what the support team thinks about this change",
+          "The new onboarding cloak have the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 1.2874473999982001,
+        "p90": 1.4605798299977324,
+        "wer": 0.011904761904761904,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding cloak has the number of abandoned sign-ups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double-check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to Finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone any questions so far. Let's take a short break. I'll follow up by email Can you hear me now? Let's get started. I'll share my screen. That sounds good to me Who is taking notes today? We should ship it on Friday",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 5.439631699991878,
+    "peak_vram_mib": 2327.0,
+    "lengths": {
+      "3": {
+        "median": 0.3401429000077769,
+        "p90": 0.35564770001219587,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.40076040000712965,
+        "p90": 0.41101056001498365,
+        "wer": 0.04918032786885246,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me.",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow kept the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5063883999973768,
+        "p90": 0.5712013800046407,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agreed on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet? Because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "turbo",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 5.439631699991878,
+    "peak_vram_mib": 2327.0,
+    "lengths": {
+      "3": {
+        "median": 0.3789729499985697,
+        "p90": 0.43123916000768076,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should ship it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.44285459999809973,
+        "p90": 0.6153426899894839,
+        "wer": 0.02459016393442623,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow kept the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.646320250001736,
+        "p90": 0.7985028700000839,
+        "wer": 0.0,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "the new onboarding flow cut the number of abandoned signups almost in half let me summarize what we agreed on so nobody leaves with a different picture we need a clear owner for the migration otherwise it will slip again",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet? Because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 1,
+    "load_s": 4.6847256000037305,
+    "peak_vram_mib": 2200.0,
+    "lengths": {
+      "3": {
+        "median": 0.32611890000407584,
+        "p90": 0.35198258999735116,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.35875440000381786,
+        "p90": 0.41228013001964425,
+        "wer": 0.01639344262295082,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float kept the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.4585666500061052,
+        "p90": 0.5094289800152183,
+        "wer": 0.002976190476190476,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month. But I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "distil-large-v3",
+    "device": "cuda",
+    "compute": "float16",
+    "beam": 5,
+    "load_s": 4.6847256000037305,
+    "peak_vram_mib": 2200.0,
+    "lengths": {
+      "3": {
+        "median": 0.36805599999206606,
+        "p90": 0.40378181999840307,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 0.4057600500091212,
+        "p90": 0.47740978001093026,
+        "wer": 0.01639344262295082,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float kept the number of abandoned signups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 0.5662210000009509,
+        "p90": 0.7457444500178099,
+        "wer": 0.002976190476190476,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned signups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised a fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance? When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without losing anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 1,
+    "load_s": 2.733209700003499,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.878955149993999,
+        "p90": 3.154605989987613,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 2.904592599996249,
+        "p90": 3.1108075800118966,
+        "wer": 0.03278688524590164,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float had the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 3.3369525500020245,
+        "p90": 3.80575644999044,
+        "wer": 0.01488095238095238,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today? We should ship it on Friday Please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised to fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet? Because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without using anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  },
+  {
+    "set": "tts 0dB",
+    "model": "small.en",
+    "device": "cpu",
+    "compute": "int8",
+    "beam": 5,
+    "load_s": 2.733209700003499,
+    "peak_vram_mib": null,
+    "lengths": {
+      "3": {
+        "median": 2.7552127499948256,
+        "p90": 2.930325779991108,
+        "wer": 0.02,
+        "texts": [
+          "Can you hear me now? Let's get started.",
+          "I'll share my screen. That sounds good to me.",
+          "Who is taking notes today?",
+          "We should shoot it on Friday.",
+          "Please send me the slides.",
+          "I think we're out of time. Thanks everyone.",
+          "Any questions so far?",
+          "Let's take a short break."
+        ]
+      },
+      "8": {
+        "median": 2.6207437999983085,
+        "p90": 2.9760558300156843,
+        "wer": 0.03278688524590164,
+        "texts": [
+          "Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today?",
+          "We should ship it on Friday. Please send me the slides. I think we're out of time.",
+          "The build failed again last night because the test server ran out of disk space.",
+          "Our customers keep asking for a simpler way to export their reports.",
+          "Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding float had the number of abandoned sign-ups almost in half.",
+          "Let me summarize what we agreed on so nobody leaves with a different picture.",
+          "We need a clear owner for the migration, otherwise it will slip again."
+        ]
+      },
+      "15": {
+        "median": 3.391992399992887,
+        "p90": 3.732942409990937,
+        "wer": 0.01488095238095238,
+        "texts": [
+          "Can you hear me now? Let's get started I'll share my screen That sounds good to me Who is taking notes today? We should ship it on Friday Please send me the slides I think we're out of time",
+          "The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports. Before we decide, I would like to hear what the support team thinks about this change.",
+          "The new onboarding flow cut the number of abandoned sign-ups almost in half. Let me summarize what we agree on so nobody leaves with a different picture. We need a clear owner for the migration, otherwise it will slip again.",
+          "If the latency stays this high, people will stop using the live transcript entirely. Marketing wants the announcement to go out before the conference, which leaves us very little room for surprises during the final week of testing.",
+          "I spoke with the vendor yesterday and they promised to fix by the end of the month, but I would not plan anything important around that date yet. The quarterly review showed that most of our growth came from existing customers upgrading their plans rather than from new accounts.",
+          "Could someone double check the budget spreadsheet, because the totals on the second tab do not match the summary we sent to finance. When the headset disconnects in the middle of a call, the application should switch back to the laptop microphone without using anything.",
+          "Thanks everyone. Any questions so far? Let's take a short break. I'll follow up by email. Can you hear me now? Let's get started. I'll share my screen. That sounds good to me. Who is taking notes today? We should ship it on Friday.",
+          "Please send me the slides. I think we're out of time. The build failed again last night because the test server ran out of disk space. Our customers keep asking for a simpler way to export their reports."
+        ]
+      }
+    }
+  }
+]
