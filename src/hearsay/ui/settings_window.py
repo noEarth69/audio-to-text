@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from tkinter import filedialog
+from typing import Callable
 
 import customtkinter as ctk
 
@@ -60,7 +61,12 @@ def _safe_device_names(list_fn) -> list[str]:
 class SettingsWindow(ctk.CTkToplevel):
     """Settings editor window."""
 
-    def __init__(self, master: ctk.CTk, config_manager: ConfigManager) -> None:
+    def __init__(
+        self,
+        master: ctk.CTk,
+        config_manager: ConfigManager,
+        on_saved: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(master)
         self.title(f"{APP_NAME} Settings")
         self.geometry("550x520")
@@ -69,6 +75,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
         self._config_manager = config_manager
         self._config = config_manager.config
+        self._on_saved = on_saved
 
         self._build_ui()
         self.grab_set()
@@ -228,6 +235,8 @@ class SettingsWindow(ctk.CTkToplevel):
         log.info("Settings saved")
         self.grab_release()
         self.destroy()
+        if self._on_saved is not None:
+            self._on_saved()
 
     def _cancel(self) -> None:
         self.grab_release()

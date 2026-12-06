@@ -25,7 +25,7 @@ class SystemTrayIcon:
     Args:
         on_start_recording: Callback(source: str) to start recording.
         on_stop_recording: Callback() to stop recording.
-        on_show_live_view: Callback() to toggle the live transcript window.
+        on_show_window: Callback() to show the main window.
         on_open_settings: Callback() to open the settings window.
         on_open_output_dir: Callback() to open the output directory.
         on_quit: Callback() to quit the application.
@@ -35,7 +35,7 @@ class SystemTrayIcon:
         self,
         on_start_recording: Callable[[str], None],
         on_stop_recording: Callable[[], None],
-        on_show_live_view: Callable[[], None],
+        on_show_window: Callable[[], None],
         on_open_settings: Callable[[], None],
         on_open_output_dir: Callable[[], None],
         on_open_about: Callable[[], None],
@@ -43,7 +43,7 @@ class SystemTrayIcon:
     ) -> None:
         self._on_start_recording = on_start_recording
         self._on_stop_recording = on_stop_recording
-        self._on_show_live_view = on_show_live_view
+        self._on_show_window = on_show_window
         self._on_open_settings = on_open_settings
         self._on_open_output_dir = on_open_output_dir
         self._on_open_about = on_open_about
@@ -56,7 +56,7 @@ class SystemTrayIcon:
             return pystray.Menu(
                 Item("Stop Recording", lambda: self._on_stop_recording()),
                 pystray.Menu.SEPARATOR,
-                Item("Live Transcript", lambda: self._on_show_live_view()),
+                Item("Show window", lambda: self._on_show_window()),
                 Item("Open Transcripts Folder", lambda: self._on_open_output_dir()),
                 pystray.Menu.SEPARATOR,
                 Item("Settings", lambda: self._on_open_settings()),
@@ -73,7 +73,7 @@ class SystemTrayIcon:
                 ),
             ),
             pystray.Menu.SEPARATOR,
-            Item("Live Transcript", lambda: self._on_show_live_view()),
+            Item("Show window", lambda: self._on_show_window()),
             Item("Open Transcripts Folder", lambda: self._on_open_output_dir()),
             pystray.Menu.SEPARATOR,
             Item("Settings", lambda: self._on_open_settings()),

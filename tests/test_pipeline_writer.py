@@ -1,11 +1,12 @@
-"""Fast logic tests for the transcription pipeline and markdown writer.
+"""Fast logic tests for the transcription worker and markdown writer.
 
 Runs against a stub engine — no audio hardware, no Whisper model, finishes
 in seconds:
 
     python tests/test_pipeline_writer.py
 
-Covers: per-source overlap dedup, fuzzy echo guard, segment merge/sort,
+Covers: worker sessions (result routing, close/drain, priorities, load
+failure, reload), per-source overlap dedup, fuzzy echo guard, segment merge/sort,
 source-label placement (switches, single-source, gap paragraphs),
 post-process label preservation, and empty-session output.
 """
@@ -13,6 +14,8 @@ import queue
 import re
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -20,17 +23,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import numpy as np
 
 from hearsay.audio.devices import AudioDevice, match_device_by_name
+from hearsay.audio.mic_service import MIC_OPEN_ATTEMPTS, MicService
 from hearsay.audio.recorder import (
     AudioChunk,
-    AudioRecorder,
-    _OPEN_ATTEMPTS,
     _SilenceMonitor,
     _SourceBuffer,
 )
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionResult
-from hearsay.transcription.pipeline import TranscriptionPipeline
+from hearsay.transcription.worker import (
+    PRIORITY_FINAL,
+    PRIORITY_PTT,
+    TranscriptionWorker,
+)
 
 OUT = Path(tempfile.mkdtemp(prefix="hearsay_test_"))
 
@@ -49,6 +55,13 @@ class FakeEngine:
 
     def __init__(self):
         self.responses = {}
+        self.loaded = False
+
+    def load(self):
+        self.loaded = True
+
+    def unload(self):
+        self.loaded = False
 
     def register(self, arr, text, segments):
         self.responses[id(arr)] = (text, segments)
@@ -75,16 +88,27 @@ def new_arr():
     return np.random.default_rng(_counter).random(16000).astype(np.float32)
 
 
+def drain(q):
+    items = []
+    while True:
+        try:
+            items.append(q.get_nowait())
+        except queue.Empty:
+            return items
+
+
 def run_windows(engine, windows):
-    """Feed AudioChunks through a pipeline synchronously, return results."""
-    aq, tq = queue.Queue(), queue.Queue()
-    pipe = TranscriptionPipeline(audio_queue=aq, transcript_queue=tq, engine=engine)
+    """Feed AudioChunks through a real worker session, return its results."""
+    worker = TranscriptionWorker(engine)
+    worker.start()
+    tq = queue.Queue()
+    session = worker.open_session(tq)
     for w in windows:
-        pipe._process_window(w)
-    results = []
-    while not tq.empty():
-        results.append(tq.get_nowait())
-    return results
+        session.submit_window(w)
+    check(session.close(timeout=10), "session drained on close")
+    worker.stop()
+    worker.join(timeout=5)
+    return drain(tq)
 
 
 print("== _SourceBuffer overlap/tail behavior ==")
@@ -196,6 +220,181 @@ content3 = writer3.file_path.read_text(encoding="utf-8")
 check("No speech was captured during this session." in content3, "empty-session note present")
 check(not writer3.body_written, "body_written False for empty session")
 
+print("== Worker: results go only to the submitting session ==")
+eng5 = FakeEngine()
+a0 = eng5.register(new_arr(), "Session A speech.", [{"start": 0.0, "end": 1.0, "text": "Session A speech."}])
+b0 = eng5.register(new_arr(), "Session B speech.", [{"start": 0.0, "end": 1.0, "text": "Session B speech."}])
+worker5 = TranscriptionWorker(eng5)
+worker5.start()
+qa, qb = queue.Queue(), queue.Queue()
+sess_a, sess_b = worker5.open_session(qa), worker5.open_session(qb)
+sess_a.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: a0}))
+sess_b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: b0}))
+check(sess_a.close(timeout=5) and sess_b.close(timeout=5), "both sessions drained")
+texts_a, texts_b = [r.text for r in drain(qa)], [r.text for r in drain(qb)]
+check(texts_a == ["Session A speech."], f"session A got only its result ({texts_a})")
+check(texts_b == ["Session B speech."], f"session B got only its result ({texts_b})")
+r_flags = eng5.transcribe(a0)
+check(r_flags.is_partial is False and r_flags.dictated is False,
+      "TranscriptionResult flags default to False")
+
+print("== Worker: close() waits for in-flight work, worker survives ==")
+
+
+class GatedEngine(FakeEngine):
+    """FakeEngine whose transcribe() blocks until the gate is opened."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+
+    def transcribe(self, audio, chunk_index=0):
+        self.entered.set()
+        self.gate.wait(timeout=10)
+        return super().transcribe(audio, chunk_index)
+
+
+eng6 = GatedEngine()
+g0 = eng6.register(new_arr(), "Slow window.", [{"start": 0.0, "end": 1.0, "text": "Slow window."}])
+g1 = eng6.register(new_arr(), "Next session.", [{"start": 0.0, "end": 1.0, "text": "Next session."}])
+worker6 = TranscriptionWorker(eng6)
+worker6.start()
+q6 = queue.Queue()
+sess6 = worker6.open_session(q6)
+sess6.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: g0}))
+check(eng6.entered.wait(timeout=5), "window job is in flight")
+check(sess6.close(timeout=0.2) is False, "close() times out while work is still in flight")
+closed = []
+closer = threading.Thread(target=lambda: closed.append(sess6.close(timeout=10)))
+closer.start()
+time.sleep(0.2)
+check(not closed, "close() is still waiting on the in-flight job")
+eng6.gate.set()
+closer.join(timeout=5)
+check(closed == [True], f"close() returns True once drained ({closed})")
+check([r.text for r in drain(q6)] == ["Slow window."], "in-flight result delivered before close returned")
+check(worker6.is_alive(), "worker keeps running after session close")
+sess6.submit_window(AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: g1}))
+check(drain(q6) == [], "closed session no longer accepts windows")
+q6b = queue.Queue()
+sess6b = worker6.open_session(q6b)
+sess6b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: g1}))
+check(sess6b.close(timeout=5), "later session drained")
+check([r.text for r in drain(q6b)] == ["Next session."], "worker serves a later session")
+worker6.stop()
+worker6.join(timeout=5)
+check(not worker6.is_alive(), "stop() ends the worker thread")
+check(eng6.loaded is False, "stop() unloads the engine")
+
+print("== Worker: higher-priority jobs run first ==")
+
+
+class OrderEngine(FakeEngine):
+    def __init__(self, order):
+        super().__init__()
+        self.order = order
+
+    def transcribe(self, audio, chunk_index=0):
+        self.order.append(f"final{chunk_index}")
+        return super().transcribe(audio, chunk_index)
+
+
+class BlockingJob:
+    priority = PRIORITY_FINAL
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def run(self, engine):
+        self.started.set()
+        self.release.wait(timeout=10)
+
+
+class PttJob:
+    priority = PRIORITY_PTT
+
+    def __init__(self, order):
+        self.order = order
+        self.done = threading.Event()
+
+    def run(self, engine):
+        self.order.append("ptt")
+        self.done.set()
+
+
+order = []
+eng7 = OrderEngine(order)
+p0 = eng7.register(new_arr(), "First final.", [{"start": 0.0, "end": 1.0, "text": "First final."}])
+p1 = eng7.register(new_arr(), "Second final.", [{"start": 0.0, "end": 1.0, "text": "Second final."}])
+worker7 = TranscriptionWorker(eng7)
+worker7.start()
+blocker = BlockingJob()
+worker7.submit(blocker)
+check(blocker.started.wait(timeout=5), "worker held on a blocking job")
+sess7 = worker7.open_session(queue.Queue())
+sess7.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: p0}))
+sess7.submit_window(AudioChunk(1, 30.0, {AUDIO_SOURCE_SYSTEM: p1}))
+ptt = PttJob(order)
+worker7.submit(ptt)
+blocker.release.set()
+check(sess7.close(timeout=5) and ptt.done.wait(timeout=5), "all queued jobs ran")
+check(order == ["ptt", "final0", "final1"],
+      f"PTT ran before queued finals; finals stayed FIFO ({order})")
+worker7.stop()
+worker7.join(timeout=5)
+
+print("== Worker: load failure, then reload ==")
+
+
+class BrokenEngine(FakeEngine):
+    def load(self):
+        raise RuntimeError("no model for you")
+
+
+loaded_calls, failures = [], []
+broken = BrokenEngine()
+worker8 = TranscriptionWorker(
+    broken,
+    on_loaded=lambda: loaded_calls.append(True),
+    on_load_failed=failures.append,
+)
+worker8.start()
+q8 = queue.Queue()
+sess8 = worker8.open_session(q8)
+x0 = broken.register(new_arr(), "Lost.", [{"start": 0.0, "end": 1.0, "text": "Lost."}])
+sess8.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: x0}))
+check(sess8.close(timeout=5), "jobs are dropped (not stuck) while no engine is loaded")
+check(len(failures) == 1 and isinstance(failures[0], RuntimeError),
+      f"on_load_failed called with the exception ({failures})")
+check(not loaded_calls, "on_loaded not called on failure")
+check(worker8.is_alive() and not worker8.loaded, "worker survives a failed load, not loaded")
+check(drain(q8) == [], "dropped job produced no result")
+
+good = FakeEngine()
+y0 = good.register(new_arr(), "Back in business.", [{"start": 0.0, "end": 1.0, "text": "Back in business."}])
+worker8.reload(good)
+deadline = time.monotonic() + 5
+while not worker8.loaded and time.monotonic() < deadline:
+    time.sleep(0.01)
+check(worker8.loaded and worker8.engine is good, "reload() swapped in the new engine")
+check(loaded_calls == [True], f"on_loaded fired after reload ({loaded_calls})")
+q8b = queue.Queue()
+sess8b = worker8.open_session(q8b)
+sess8b.submit_window(AudioChunk(0, 0.0, {AUDIO_SOURCE_SYSTEM: y0}))
+check(sess8b.close(timeout=5), "session on the reloaded engine drained")
+check([r.text for r in drain(q8b)] == ["Back in business."], "reloaded engine transcribes")
+
+other = FakeEngine()
+worker8.reload(other)
+deadline = time.monotonic() + 5
+while not (worker8.engine is other and worker8.loaded) and time.monotonic() < deadline:
+    time.sleep(0.01)
+check(good.loaded is False and other.loaded, "reload unloads the old engine and loads the new one")
+worker8.stop()
+worker8.join(timeout=5)
+
 print("== Silent-capture watchdog (_SilenceMonitor) ==")
 mon = _SilenceMonitor(alert_s=60, repeat_s=120)
 mon.start(1000.0)
@@ -215,9 +414,6 @@ for t in range(0, 600, 10):  # non-silent audio every 10s
     if mon2.should_alert(float(t)):
         alerted = True
 check(not alerted, "healthy capture (audio every 10s) never alerts")
-
-print("== Mic stream recovery (stale-device self-heal) ==")
-
 
 class _FakeMicStream:
     def __init__(self, fail_counter):
@@ -255,33 +451,147 @@ class _FakeSD:
         self.reinit_count += 1
 
 
-def _make_recorder():
-    # mic_device_index set => _resolve_mic_sounddevice returns instantly (no hardware)
-    r = AudioRecorder(audio_queue=queue.Queue(), source=AUDIO_SOURCE_MIC,
-                      mic_device_index=7, mic_rate=48000)
-    r.wait = lambda timeout=None: False  # don't actually sleep between retries
-    return r
+print("== MicService: subscribe / fan-out / pre-roll ==")
 
 
-_noop_cb = lambda rate: (lambda *a: None)
+class _FakeCallbackStream(_FakeMicStream):
+    """A fake sounddevice stream whose callback the test drives by hand."""
 
-rec = _make_recorder()
-sd2 = _FakeSD(fail_starts=2)  # first two starts fail with -9999, third succeeds
-stream = rec._open_started_mic_stream(sd2, _noop_cb, 1)
-check(stream is not None and stream.started, "mic stream recovers after 2 failed starts")
-check(sd2.reinit_count == 2, f"audio backend re-initialized between retries ({sd2.reinit_count})")
-check(len(sd2.streams) == 3, f"open+start retried 3 times ({len(sd2.streams)})")
-check(sd2.streams[0].closed and sd2.streams[1].closed, "failed streams closed, not leaked")
+    def __init__(self, fail_counter, callback):
+        super().__init__(fail_counter)
+        self.callback = callback
 
-rec2 = _make_recorder()
-sd3 = _FakeSD(fail_starts=999)  # never recovers
-raised = False
-try:
-    rec2._open_started_mic_stream(sd3, _noop_cb, 1)
-except RuntimeError:
-    raised = True
-check(raised, "gives up with RuntimeError after all attempts exhausted")
-check(len(sd3.streams) == _OPEN_ATTEMPTS, f"tried exactly _OPEN_ATTEMPTS ({len(sd3.streams)})")
+    def feed(self, samples):
+        """Deliver one block of 16 kHz mono float32 audio, as PortAudio would."""
+        block = np.asarray(samples, dtype=np.float32).reshape(-1, 1)
+        self.callback(block, len(block), None, None)
+
+
+class _FakeCallbackSD(_FakeSD):
+    def __init__(self, fail_starts=0):
+        super().__init__(fail_starts)
+        self.devices_opened = []
+
+    def InputStream(self, **kwargs):
+        s = _FakeCallbackStream(self._fail, kwargs["callback"])
+        self.devices_opened.append(kwargs.get("device"))
+        self.streams.append(s)
+        return s
+
+
+def _make_mic(sd, name=""):
+    # resolve_device maps a configured name to (index, 16 kHz) without hardware
+    mic = MicService(
+        device_name=name,
+        sd_module=sd,
+        resolve_device=lambda nm: (len(nm), 16000),
+        retry_delay_s=0.0,
+    )
+    check(mic.start().result(timeout=5), "mic service opened")
+    return mic
+
+
+sdm = _FakeCallbackSD()
+mic = _make_mic(sdm)
+got_a, got_b = [], []
+sub_a = mic.subscribe(got_a.append)
+sdm.streams[-1].feed(np.full(512, 0.1))
+sub_b = mic.subscribe(got_b.append)
+sdm.streams[-1].feed(np.full(512, 0.2))
+check(len(got_a) == 2 and len(got_b) == 1,
+      f"each subscriber gets every frame after subscribing ({len(got_a)}, {len(got_b)})")
+check(np.allclose(got_b[0], 0.2), "late subscriber did not get earlier frames")
+mic.unsubscribe(sub_a)
+sdm.streams[-1].feed(np.full(512, 0.3))
+check(len(got_a) == 2 and len(got_b) == 2, "detached subscriber stops receiving")
+
+# Pre-roll: 0.5 s ring buffer of the most recent audio
+for _ in range(40):  # 40 x 512 = 1.28 s of audio, 0.4 everywhere
+    sdm.streams[-1].feed(np.full(512, 0.4))
+got_c = []
+mic.subscribe(got_c.append, include_preroll=True)
+preroll = np.concatenate(got_c) if got_c else np.empty(0)
+check(len(preroll) == 8000, f"pre-roll delivers the last 0.5 s ({len(preroll)} samples)")
+check(np.allclose(preroll, 0.4), "pre-roll is the most recent audio")
+sdm.streams[-1].feed(np.full(512, 0.5))
+check(len(got_c) >= 2 and np.allclose(got_c[-1], 0.5), "pre-roll subscriber then gets live frames")
+
+# reopen: new device, same subscribers, no re-subscribe
+before = len(got_b)
+check(mic.reopen("Headset (Poly)").result(timeout=5), "reopen succeeded")
+check(len(sdm.streams) == 2 and sdm.streams[0].closed, "old stream closed on reopen")
+check(sdm.devices_opened[-1] == len("Headset (Poly)"), "reopen resolved the new device name")
+sdm.streams[-1].feed(np.full(512, 0.6))
+check(len(got_b) == before + 1, "existing subscriber keeps receiving after reopen")
+mic.stop()
+check(sdm.streams[-1].closed, "stop closes the stream")
+
+print("== MicService: stale-device self-heal ==")
+sd_heal = _FakeCallbackSD(fail_starts=2)  # first two starts fail with -9999
+mic2 = _make_mic(sd_heal)
+check(sd_heal.reinit_count == 2, f"audio backend re-initialized between retries ({sd_heal.reinit_count})")
+check(len(sd_heal.streams) == 3, f"open+start retried 3 times ({len(sd_heal.streams)})")
+check(sd_heal.streams[0].closed and sd_heal.streams[1].closed, "failed streams closed, not leaked")
+mic2.stop()
+
+sd_dead = _FakeCallbackSD(fail_starts=999)  # never recovers
+mic3 = MicService(sd_module=sd_dead, resolve_device=lambda nm: (0, 16000), retry_delay_s=0.0)
+check(mic3.start().result(timeout=5) is False, "gives up after all attempts exhausted")
+check(len(sd_dead.streams) == MIC_OPEN_ATTEMPTS, f"tried exactly the attempt limit ({len(sd_dead.streams)})")
+check(not mic3.is_active(), "service reports inactive after failed open")
+mic3.stop()
+
+print("== MicService: pre-roll reset on reopen, restart after stop ==")
+sd_pr = _FakeCallbackSD()
+mic4 = _make_mic(sd_pr)
+sd_pr.streams[-1].feed(np.full(8000, 0.7))
+check(mic4.reopen().result(timeout=5), "reopen of the current device succeeded")
+got_pr = []
+mic4.subscribe(got_pr.append, include_preroll=True)
+check(got_pr == [], "pre-roll is not spliced across streams after reopen")
+mic4.stop()
+check(mic4.start().result(timeout=5), "service can be restarted after stop()")
+check(len(sd_pr.streams) == 3 and not sd_pr.streams[-1].closed, "restart opened a fresh stream")
+mic4.stop()
+check(mic4.ensure_open().exception(timeout=1) is not None, "commands after stop() fail fast")
+
+print("== MicService: recorder subscribes for a mic session ==")
+import hearsay.audio.recorder as rec_mod  # noqa: E402
+
+sd_rec = _FakeCallbackSD()
+mic5 = _make_mic(sd_rec)
+emitted, fatal = [], []
+rec = rec_mod.AudioRecorder(
+    on_chunk=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5, on_fatal=fatal.append,
+)
+rec.start()
+deadline = time.monotonic() + 5
+while not mic5._subscribers and time.monotonic() < deadline:
+    time.sleep(0.02)
+check(len(mic5._subscribers) == 1, "recorder subscribed to the mic service")
+sd_rec.streams[-1].feed(np.full(24000, 0.1))  # 1.5 s of audible audio
+t0 = time.perf_counter()
+rec.stop()
+rec.join(timeout=5)
+check(not rec.is_alive() and time.perf_counter() - t0 < 1.0, "recorder stops in under 1 s")
+check(not mic5._subscribers, "recorder unsubscribed on stop")
+check(len(emitted) == 1 and AUDIO_SOURCE_MIC in emitted[0].parts
+      and len(emitted[0].parts[AUDIO_SOURCE_MIC]) == 24000,
+      f"final window handed to on_chunk ({[c.parts.keys() for c in emitted]})")
+check(not fatal, "no fatal error on a user stop")
+check(mic5.is_active(), "mic stream stays open after the session ends")
+
+rec2 = rec_mod.AudioRecorder(
+    on_chunk=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5, on_fatal=fatal.append,
+)
+rec2.start()
+deadline = time.monotonic() + 5
+while not mic5._subscribers and time.monotonic() < deadline:
+    time.sleep(0.02)
+sd_rec.streams[-1].active = False  # device vanished under the session
+rec2.join(timeout=5)
+check(not rec2.is_alive() and len(fatal) == 1, f"dead mic stream -> on_fatal ({fatal})")
+mic5.stop()
 
 print("== Device name matching (match_device_by_name) ==")
 def _dev(name):

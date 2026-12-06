@@ -16,11 +16,11 @@ No API calls, no cloud services -- everything runs on your machine.
 - **System audio capture** -- record what your speakers play (YouTube, Teams, podcasts, etc.) via WASAPI loopback
 - **Microphone capture** -- record from your mic, or capture both sources together
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
-- **Real-time transcription** -- text appears in a live view window as you record
+- **Main window** -- Start/Stop button, audio source selector, and a live transcript that fills in as you record
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
 - **Markdown output** -- date-stamped `.md` transcripts saved to your chosen directory
-- **System tray app** -- runs quietly in the tray, right-click to start/stop recording
+- **System tray app** -- closing the window hides it to the tray; right-click the icon to start/stop recording or show the window again
 - **First-run wizard** -- detects hardware, downloads the right model, configures everything
 - **Windows installer** -- appears in Add/Remove Programs, Start Menu shortcut, clean uninstall
 
@@ -46,7 +46,7 @@ On first launch, the setup wizard walks you through:
 3. Output directory
 4. Model download
 
-After setup, Hearsay lives in your system tray. Right-click the icon to start recording.
+After setup, the Hearsay main window opens. Pick a source and press **Start** to record; closing the window hides it to the system tray.
 
 ### Installed version
 
@@ -72,10 +72,12 @@ Uninstall silently:
 
 ## Usage
 
-1. **Right-click** the tray icon
-2. Choose **Start Recording** > **System Audio**, **Microphone**, or **Both**
-3. Audio is transcribed in real-time -- open **Live Transcript** to watch
-4. **Stop Recording** when done -- a timestamped `.md` file is saved to your output directory
+1. The main window opens when Hearsay starts (or right-click the tray icon > **Show window**)
+2. Choose a source -- **System**, **Mic**, or **Both** -- and press **Start** (or use the tray menu: **Start Recording** > **System Audio**, **Microphone**, or **Both**)
+3. Audio is transcribed as you record -- lines appear in the window's live transcript with `[m:ss]` times and **Remote**/**Local** tags; the status line shows the model, compute device, and microphone
+4. Press **Stop** (or **Stop Recording** in the tray) when done -- a timestamped `.md` file is saved to your output directory
+
+Closing the window hides it to the tray; recording continues. Start/Stop in the window and the tray control the same session, and the source can't be changed while recording.
 
 In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech.
 
@@ -100,20 +102,21 @@ src/hearsay/
 ├── constants.py             # App name, model table, defaults
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
-│   ├── recorder.py          # AudioRecorder thread
+│   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
+│   ├── recorder.py          # AudioRecorder thread (per session)
 │   └── resampler.py         # Resample to 16kHz mono float32
 ├── transcription/
 │   ├── gpu_detect.py        # Detect CUDA, recommend model
 │   ├── model_manager.py     # Download and cache Whisper models
 │   ├── engine.py            # TranscriptionEngine (faster-whisper)
-│   └── pipeline.py          # TranscriptionPipeline thread
+│   └── worker.py            # App-lifetime TranscriptionWorker (model loaded once)
 ├── output/
 │   ├── formatter.py         # Timestamp formatting
 │   └── markdown_writer.py   # Write .md transcripts
 ├── ui/
 │   ├── tray.py              # System tray icon (pystray)
 │   ├── wizard.py            # First-run setup wizard
-│   ├── live_view.py         # Live transcript window
+│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript)
 │   ├── about_window.py      # About dialog
 │   ├── settings_window.py   # Settings editor
 │   ├── window_icon.py       # Title-bar icon helper (Hearsay logo)

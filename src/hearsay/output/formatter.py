@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from hearsay.constants import SOURCE_LABELS
+
 
 def format_timestamp(seconds: float) -> str:
     """Format seconds into H:MM:SS or M:SS."""
@@ -14,6 +16,15 @@ def format_timestamp(seconds: float) -> str:
     if h > 0:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
+
+
+def format_live_line(result, seg: dict) -> str:
+    """Format one segment for the live transcript, including its source label."""
+    ts = format_timestamp(result.window_start + seg["start"])
+    label = SOURCE_LABELS.get(seg.get("source", ""))
+    if label:
+        return f"[{ts}] [{label}] {seg['text']}"
+    return f"[{ts}] {seg['text']}"
 
 
 def format_duration(seconds: float) -> str:

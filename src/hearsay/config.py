@@ -39,9 +39,6 @@ class AppConfig:
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))
 
-    # UI
-    show_live_view_on_start: bool = False
-
 
 class ConfigManager:
     """Load and save AppConfig to JSON in %APPDATA%\\Hearsay."""

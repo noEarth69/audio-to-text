@@ -36,7 +36,7 @@ AUDIO_SOURCE_SYSTEM = "system"
 AUDIO_SOURCE_MIC = "microphone"
 AUDIO_SOURCE_BOTH = "both"
 
-# Labels used in transcripts / live view for each source
+# Labels used in transcripts / the main window for each source
 SOURCE_LABELS = {
     AUDIO_SOURCE_SYSTEM: "Remote",
     AUDIO_SOURCE_MIC: "Local",
@@ -62,4 +62,4 @@ ICON_COLOR_PROCESSING = (50, 150, 220)  # Blue
 PARAGRAPH_GAP_S = 2.0  # Silence gap (seconds) that triggers a paragraph break
 
 # UI
-LIVE_VIEW_POLL_MS = 250  # Poll transcript queue every 250ms
+TRANSCRIPT_POLL_MS = 250  # Poll the session's transcript queue every 250ms

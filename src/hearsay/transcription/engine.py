@@ -22,6 +22,8 @@ class TranscriptionResult:
     language_probability: float
     chunk_index: int
     window_start: float = 0.0  # wall-clock seconds since recording started
+    is_partial: bool = False  # in-progress text, superseded by a final; never written
+    dictated: bool = False  # push-to-talk dictation rather than session audio
 
 
 class TranscriptionEngine:
@@ -112,6 +114,10 @@ class TranscriptionEngine:
             language_probability=info.language_probability,
             chunk_index=chunk_index,
         )
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
 
     def unload(self) -> None:
         """Free model memory."""

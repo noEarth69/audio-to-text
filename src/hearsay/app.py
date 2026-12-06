@@ -5,21 +5,21 @@ from __future__ import annotations
 import logging
 import os
 import queue
-import subprocess
 import threading
 import time
 
 import customtkinter as ctk
 
+from hearsay.audio.mic_service import MicService
 from hearsay.audio.recorder import AudioRecorder
 from hearsay.config import ConfigManager
-from hearsay.constants import APP_NAME, LIVE_VIEW_POLL_MS, SOURCE_LABELS
-from hearsay.output.formatter import format_timestamp
+from hearsay.constants import APP_NAME, TRANSCRIPT_POLL_MS
+from hearsay.output.formatter import format_live_line
 from hearsay.output.markdown_writer import MarkdownWriter
 from hearsay.transcription.engine import TranscriptionEngine
-from hearsay.transcription.pipeline import TranscriptionPipeline
+from hearsay.transcription.worker import TranscriptionWorker, WorkerSession
 from hearsay.ui.about_window import AboutWindow
-from hearsay.ui.live_view import LiveTranscriptWindow
+from hearsay.ui.main_window import MainWindow
 from hearsay.ui.settings_window import SettingsWindow
 from hearsay.ui.theme import apply_theme
 from hearsay.ui.tray import SystemTrayIcon
@@ -30,29 +30,49 @@ from hearsay.utils.threading_utils import safe_after
 log = logging.getLogger(__name__)
 
 
+def _engine_key(config) -> tuple:
+    """The config fields that require a model reload when they change."""
+    return (config.model_name, config.device, config.compute_type,
+            config.language, config.vad_filter)
+
+
 class HearsayApp:
-    """Main application class."""
+    """Main application class.
+
+    App-lifetime services — the transcription worker (model loaded once) and
+    the mic service (one mic stream) — start at launch and stop at quit. A
+    recording session only creates a recorder, a worker session, and a writer.
+
+    Session start/stop always run on the Tk main thread: the main window
+    calls them directly, the tray marshals onto it, so the two can't diverge.
+    """
 
     def __init__(self) -> None:
         self._config_manager = ConfigManager()
         self._config = self._config_manager.config
 
-        # Queues
-        self._audio_queue: queue.Queue = queue.Queue(maxsize=10)
-        self._transcript_queue: queue.Queue = queue.Queue()
-
-        # Threads / components
-        self._recorder: AudioRecorder | None = None
-        self._engine: TranscriptionEngine | None = None
-        self._pipeline: TranscriptionPipeline | None = None
-        self._writer: MarkdownWriter | None = None
+        # App-lifetime services (started in run() / after the setup wizard)
+        self._mic_service = MicService(self._config.mic_device_name)
+        self._worker: TranscriptionWorker | None = None
+        self._engine_key: tuple | None = None
         self._tray: SystemTrayIcon | None = None
+
+        # Per-session components
+        self._recorder: AudioRecorder | None = None
+        self._session: WorkerSession | None = None
+        self._writer: MarkdownWriter | None = None
+        self._transcript_queue: queue.Queue = queue.Queue()
 
         # State
         self._recording = False
         self._recording_start_time: float | None = None
         self._teardown_thread: threading.Thread | None = None
-        # Incremented on every start/stop so a slow model load can detect
+        # Set once the previous session's recorder has exited and released the
+        # audio devices — all a new session has to wait for (not the slower
+        # transcription drain and file finalization).
+        self._devices_released = threading.Event()
+        self._devices_released.set()
+        # Incremented on every start/stop so a slow session start can detect
         # that its session was cancelled before it starts the recorder.
         self._session_gen = 0
 
@@ -62,34 +82,108 @@ class HearsayApp:
         self._root.withdraw()  # Hidden root window
         self._root.title(APP_NAME)
         apply_window_icon(self._root)
-
-        self._live_view: LiveTranscriptWindow | None = None
+        self._window: MainWindow | None = None
 
     def run(self) -> None:
         """Start the application."""
         log.info("Starting %s", APP_NAME)
 
-        # Start tray icon in daemon thread
+        # Tray callbacks run on the pystray thread: hop to the Tk main thread.
         self._tray = SystemTrayIcon(
-            on_start_recording=self._start_recording,
-            on_stop_recording=self._stop_recording,
-            on_show_live_view=self._toggle_live_view,
+            on_start_recording=lambda src: safe_after(self._root, 0, self._start_recording, src),
+            on_stop_recording=lambda: safe_after(self._root, 0, self._stop_recording),
+            on_show_window=lambda: safe_after(self._root, 0, self._show_window),
             on_open_settings=self._open_settings,
             on_open_output_dir=self._open_output_dir,
             on_open_about=self._open_about,
-            on_quit=self._quit,
+            on_quit=lambda: safe_after(self._root, 0, self._quit),
         )
         tray_thread = threading.Thread(target=self._tray.run, daemon=True, name="TrayIcon")
         tray_thread.start()
 
-        # Check first-run
+        self._window = MainWindow(
+            self._root,
+            on_start=self._start_recording,
+            on_stop=self._stop_recording,
+            initial_source=self._config.audio_source,
+            on_source_change=self._on_source_change,
+        )
+        self._refresh_info()
+
         if not self._config.setup_complete:
+            # The wizard picks (and downloads) the model; services start after it.
+            self._window.set_status("Finish setup to start")
+            self._window.set_busy(True)
             self._root.after(500, self._show_wizard)
         else:
-            log.info("Config loaded, ready to record")
+            self._start_services()
 
-        # Start tkinter event loop
         self._root.mainloop()
+
+    # ── App-lifetime services ──────────────────────────────────────
+
+    def _make_engine(self) -> TranscriptionEngine:
+        return TranscriptionEngine(
+            model_name=self._config.model_name,
+            device=self._config.device,
+            compute_type=self._config.compute_type,
+            language=self._config.language,
+            vad_filter=self._config.vad_filter,
+        )
+
+    def _start_services(self) -> None:
+        """Start the mic service and load the model (once, for the app's lifetime)."""
+        if self._worker is not None:
+            return
+        self._mic_service.start()
+        self._engine_key = _engine_key(self._config)
+        self._worker = TranscriptionWorker(
+            self._make_engine(),
+            on_loaded=lambda: safe_after(self._root, 0, self._on_model_loaded),
+            on_load_failed=lambda exc: safe_after(self._root, 0, self._on_model_failed, exc),
+        )
+        self._worker.start()
+        self._set_status("Loading model...")
+        if self._window:
+            self._window.set_busy(False)
+
+    def _on_model_loaded(self) -> None:
+        log.info("Model ready")
+        if not self._recording:
+            self._set_status("Ready")
+
+    def _on_model_failed(self, exc: Exception) -> None:
+        log.error("Model failed to load: %s", exc)
+        self._set_status("Model failed to load — check Settings")
+        if self._tray:
+            self._tray.notify(f"The transcription model failed to load: {exc}")
+
+    def _apply_config_changes(self) -> None:
+        """Reload the model / reopen the mic if their settings changed."""
+        self._config = self._config_manager.config
+        self._refresh_info()
+        if self._worker is None:
+            return
+        key = _engine_key(self._config)
+        if key != self._engine_key:
+            log.info("Model settings changed; reloading model")
+            self._engine_key = key
+            self._worker.reload(self._make_engine())
+            if not self._recording:
+                self._set_status("Loading model...")
+        if self._config.mic_device_name != self._mic_service.device_name:
+            log.info("Microphone setting changed; reopening mic")
+            self._mic_service.reopen(self._config.mic_device_name)
+
+    def _refresh_info(self) -> None:
+        if self._window:
+            self._window.set_info(
+                model=self._config.model_name,
+                device=f"{self._config.device.upper()} ({self._config.compute_type})",
+                mic=f"Mic: {self._config.mic_device_name or 'system default'}",
+            )
+
+    # ── Wizard / settings ──────────────────────────────────────────
 
     def _show_wizard(self) -> None:
         """Show the first-run setup wizard."""
@@ -102,12 +196,33 @@ class HearsayApp:
     def _on_wizard_complete(self) -> None:
         """Called when the setup wizard finishes."""
         self._config = self._config_manager.config
+        self._mic_service = MicService(self._config.mic_device_name)
         log.info("Wizard complete, app ready")
+        self._refresh_info()
+        self._start_services()
+
+    def _open_settings(self) -> None:
+        """Open the settings window."""
+        safe_after(
+            self._root,
+            0,
+            lambda: SettingsWindow(self._root, self._config_manager,
+                                   on_saved=self._apply_config_changes),
+        )
+
+    def _on_source_change(self, source: str) -> None:
+        self._config.audio_source = source
+        self._config_manager.save()
+
+    # ── Session lifecycle (main thread) ────────────────────────────
 
     def _start_recording(self, source: str) -> None:
         """Start recording from the given source."""
         if self._recording:
             log.warning("Already recording, ignoring start request")
+            return
+        if self._worker is None:
+            log.warning("Services not started (setup incomplete); ignoring start")
             return
 
         log.info("Starting recording (source=%s)", source)
@@ -116,80 +231,50 @@ class HearsayApp:
         self._session_gen += 1
         session_gen = self._session_gen
 
-        # Fresh queues per session so a previous session's late output can
-        # never bleed into this one.
-        self._audio_queue = queue.Queue(maxsize=10)
+        # Fresh result queue + worker session per session, so a previous
+        # session's late output can never bleed into this one.
         self._transcript_queue = queue.Queue()
-        audio_queue = self._audio_queue
-        transcript_queue = self._transcript_queue
-
-        # Set up markdown writer
+        self._session = self._worker.open_session(self._transcript_queue)
         self._writer = MarkdownWriter(self._config.output_dir)
+        session = self._session
 
-        # Load transcription engine
-        self._engine = TranscriptionEngine(
-            model_name=self._config.model_name,
-            device=self._config.device,
-            compute_type=self._config.compute_type,
-            language=self._config.language,
-            vad_filter=self._config.vad_filter,
-        )
+        released = self._devices_released
 
-        engine = self._engine
+        def wait_for_devices() -> None:
+            # The old session's recorder must fully release the audio
+            # devices before the new one opens them.
+            released.wait(timeout=60)
+            safe_after(self._root, 0, self._start_recorder, session_gen, session, source)
 
-        def load_and_start() -> None:
-            # Wait for any pending teardown to complete first so the old
-            # session's recorder has fully released the audio devices.
-            if self._teardown_thread is not None:
-                self._teardown_thread.join(timeout=30)
-                self._teardown_thread = None
+        threading.Thread(target=wait_for_devices, daemon=True, name="SessionStart").start()
 
-            engine.load()
-
-            # The user may have stopped (or restarted) the session while the
-            # model was loading — don't start components for a dead session.
-            if not self._recording or self._session_gen != session_gen:
-                log.info("Session cancelled during model load; not starting recorder")
-                engine.unload()
-                return
-
-            # Start pipeline
-            self._pipeline = TranscriptionPipeline(
-                audio_queue=audio_queue,
-                transcript_queue=transcript_queue,
-                engine=engine,
-            )
-            self._pipeline.start()
-
-            # Start recorder
-            self._recorder = AudioRecorder(
-                audio_queue=audio_queue,
-                source=source,
-                mic_device_name=self._config.mic_device_name,
-                loopback_device_name=self._config.loopback_device_name,
-                on_fatal=self._on_recorder_fatal,
-                on_no_audio=self._on_no_audio,
-            )
-            self._recorder.start()
-
-            safe_after(self._root, 0, self._on_recording_started)
-
-        threading.Thread(target=load_and_start, daemon=True, name="ModelLoader").start()
-
-        # Update tray
         if self._tray:
             self._tray.set_processing()
+        if self._window:
+            self._window.set_recording(True)
+            self._window.set_busy(True)
+        self._set_status("Starting...")
 
-        # Update live view
-        safe_after(self._root, 0, lambda: self._ensure_live_view().set_status("Loading model..."))
-
-    def _on_recording_started(self) -> None:
-        """Called on main thread after model loaded and recording started."""
+    def _start_recorder(self, session_gen: int, session: WorkerSession, source: str) -> None:
+        """Main thread: start the session's recorder unless it was cancelled."""
+        if not self._recording or self._session_gen != session_gen:
+            log.info("Session cancelled before start; not starting recorder")
+            return
+        self._recorder = AudioRecorder(
+            on_chunk=session.submit_window,
+            source=source,
+            loopback_device_name=self._config.loopback_device_name,
+            mic_service=self._mic_service,
+            on_fatal=self._on_recorder_fatal,
+            on_no_audio=self._on_no_audio,
+        )
+        self._recorder.start()
         if self._tray:
             self._tray.set_recording(True)
-        if self._live_view:
-            self._live_view.set_status("Recording...")
-        # Start polling transcript queue
+        if self._window:
+            self._window.set_busy(False)
+        loading = self._worker is not None and not self._worker.loaded
+        self._set_status("Recording... (model still loading)" if loading else "Recording...")
         self._poll_transcripts()
         # Watchdog: catch a recorder that dies without reporting
         self._watch_recorder(self._recorder)
@@ -219,9 +304,7 @@ class HearsayApp:
                 "Recording failed — no audio is being captured. "
                 "The session has been stopped."
             )
-        if self._live_view:
-            self._live_view.set_status("Recording FAILED — session stopped")
-        self._stop_recording()
+        self._stop_recording(final_status="Recording FAILED — session stopped")
 
     def _on_no_audio(self) -> None:
         """Recorder reports a silent capture (called from its thread)."""
@@ -243,15 +326,15 @@ class HearsayApp:
                 "microphone or source is selected and not muted, unplugged, or "
                 "blocked. Recording continues and will recover if the device returns."
             )
-        if self._live_view:
-            self._live_view.set_status("No audio detected — check your microphone/source")
+        self._set_status("No audio detected — check your microphone/source")
 
-    def _stop_recording(self) -> None:
+    def _stop_recording(self, final_status: str = "Idle") -> None:
         """Stop the current recording session.
 
-        Updates the tray and UI immediately, then runs the blocking
-        teardown (join threads, unload model, finalize file) on a
-        background thread so the pystray event loop stays responsive.
+        Updates the tray and window immediately, then runs the blocking
+        teardown (join recorder, wait for the session's transcription,
+        finalize file) on a background thread so the UI stays responsive.
+        The model and mic service keep running.
         """
         if not self._recording:
             return
@@ -260,34 +343,26 @@ class HearsayApp:
         self._recording = False
         self._session_gen += 1
 
-        # Update tray immediately so the menu is responsive
         if self._tray:
             self._tray.set_recording(False)
+        if self._window:
+            self._window.set_recording(False)
+            self._window.set_busy(False)
+        self._set_status("Saving...")
 
-        # Update live view status immediately
-        safe_after(self._root, 0, lambda: (
-            self._live_view.set_status("Saving...") if self._live_view else None
-        ))
-
-        # Capture references for the background thread (including the queue —
-        # by the time teardown drains it, self._transcript_queue may already
-        # belong to the next session)
-        recorder = self._recorder
-        pipeline = self._pipeline
-        engine = self._engine
-        writer = self._writer
-        start_time = self._recording_start_time
-        transcript_queue = self._transcript_queue
-
+        released = threading.Event()
+        self._devices_released = released
+        args = (self._recorder, self._session, self._writer,
+                self._recording_start_time, self._transcript_queue, final_status,
+                released)
         self._recorder = None
-        self._pipeline = None
-        self._engine = None
+        self._session = None
         self._writer = None
         self._recording_start_time = None
 
         self._teardown_thread = threading.Thread(
             target=self._teardown_recording,
-            args=(recorder, pipeline, engine, writer, start_time, transcript_queue),
+            args=args,
             daemon=True,
             name="RecordingTeardown",
         )
@@ -296,17 +371,18 @@ class HearsayApp:
     def _teardown_recording(
         self,
         recorder: AudioRecorder | None,
-        pipeline: TranscriptionPipeline | None,
-        engine: TranscriptionEngine | None,
+        session: WorkerSession | None,
         writer: MarkdownWriter | None,
         start_time: float | None,
-        transcript_queue: queue.Queue | None = None,
+        transcript_queue: queue.Queue,
+        final_status: str = "Idle",
+        devices_released: threading.Event | None = None,
     ) -> None:
         """Blocking recording teardown — runs on a background thread."""
-        # 1. Stop recorder first so it flushes remaining audio to the queue.
-        #    Keep waiting until the thread has actually exited — starting the
-        #    next session while it still holds the audio devices is what
-        #    crashed new recorders in the past.
+        # 1. Stop the recorder first so it flushes its last window to the
+        #    worker. Keep waiting until the thread has actually exited —
+        #    starting the next session while it still holds the loopback
+        #    device is what crashed new recorders in the past.
         if recorder:
             recorder.stop()
             recorder.join(timeout=5)
@@ -324,50 +400,34 @@ class HearsayApp:
                     "may still be held (next start will retry opening them)",
                     waited,
                 )
+        if devices_released is not None:
+            devices_released.set()
 
-        # 2. Stop pipeline -- it will drain any remaining audio chunks before
-        #    exiting.  Use a generous timeout so CPU transcription can finish.
-        if pipeline:
-            pipeline.stop()
-            pipeline.join(timeout=60)
-            if pipeline.is_alive():
-                log.warning("Pipeline thread still running after join timeout")
+        # 2. Wait for this session's queued + in-flight transcription. The
+        #    worker itself keeps running (model stays loaded). Generous
+        #    timeout so CPU transcription can finish.
+        if session and not session.close(timeout=120):
+            log.warning("Transcription for the session did not finish within 120s")
 
-        # 3. Unload model only after pipeline is done.
-        if engine:
-            engine.unload()
-
-        # Drain any remaining transcript results that arrived after polling stopped
-        if writer and transcript_queue is not None:
-            try:
-                while True:
-                    result = transcript_queue.get_nowait()
+        # 3. Drain results that arrived after polling stopped.
+        try:
+            while True:
+                result = transcript_queue.get_nowait()
+                if writer:
                     writer.append(result)
-                    if self._live_view:
-                        for seg in result.segments:
-                            line = self._format_live_line(result, seg)
-                            safe_after(self._root, 0,
-                                       lambda t=line: (
-                                           self._live_view.append_text(t)
-                                           if self._live_view else None
-                                       ))
-            except queue.Empty:
-                pass
+                for seg in result.segments:
+                    line = format_live_line(result, seg)
+                    safe_after(self._root, 0, self._append_line, line)
+        except queue.Empty:
+            pass
 
-        # Finalize transcript
-        duration = None
-        if start_time:
-            duration = time.time() - start_time
-
+        # 4. Finalize the transcript.
+        duration = time.time() - start_time if start_time else None
         if writer:
             path = writer.finalize(total_duration=duration)
             log.info("Transcript saved to %s", path)
 
-            # Post-process: clean up fillers, duplicates, whitespace
-            safe_after(self._root, 0, lambda: (
-                self._live_view.set_status("Formatting transcript...")
-                if self._live_view else None
-            ))
+            safe_after(self._root, 0, self._set_status, "Formatting transcript...")
             writer.post_process()
 
             if not writer.body_written:
@@ -378,75 +438,50 @@ class HearsayApp:
                         "or audio source may have been muted, unplugged, or blocked."
                     )
 
-        # Insert session separator in live view
         end_time = time.strftime("%I:%M %p")
-        safe_after(self._root, 0, lambda: (
-            self._live_view.append_separator(end_time) if self._live_view else None
-        ))
+        safe_after(self._root, 0, self._finish_teardown_ui, end_time, final_status)
 
-        # Update live view
-        safe_after(self._root, 0, lambda: (
-            self._live_view.set_status("Idle") if self._live_view else None
-        ))
-
-    @staticmethod
-    def _format_live_line(result, seg: dict) -> str:
-        """Format one segment for the live view, including its source label."""
-        ts = format_timestamp(result.window_start + seg["start"])
-        label = SOURCE_LABELS.get(seg.get("source", ""))
-        if label:
-            return f"[{ts}] [{label}] {seg['text']}"
-        return f"[{ts}] {seg['text']}"
+    def _finish_teardown_ui(self, end_time: str, final_status: str) -> None:
+        if self._window:
+            self._window.append_separator(end_time)
+        if not self._recording:
+            self._set_status(final_status)
 
     def _poll_transcripts(self) -> None:
-        """Poll the transcript queue and update live view + markdown writer."""
+        """Poll the transcript queue and update the window + markdown writer."""
         if not self._recording:
             return
 
         try:
             while True:
                 result = self._transcript_queue.get_nowait()
-                # Write to markdown
                 if self._writer:
                     self._writer.append(result)
-                # Update live view
-                if self._live_view:
-                    for seg in result.segments:
-                        self._live_view.append_text(
-                            self._format_live_line(result, seg)
-                        )
+                for seg in result.segments:
+                    self._append_line(format_live_line(result, seg))
         except queue.Empty:
             pass
 
-        # Schedule next poll
         if self._recording:
-            safe_after(self._root, LIVE_VIEW_POLL_MS, self._poll_transcripts)
+            safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_transcripts)
 
-    def _ensure_live_view(self) -> LiveTranscriptWindow:
-        """Create live view if needed, return it."""
-        if self._live_view is None:
-            self._live_view = LiveTranscriptWindow(self._root)
-        return self._live_view
+    # ── Window helpers (main thread) ───────────────────────────────
 
-    def _toggle_live_view(self) -> None:
-        """Toggle the live transcript window."""
-        safe_after(self._root, 0, lambda: self._ensure_live_view().toggle())
+    def _set_status(self, text: str) -> None:
+        if self._window:
+            self._window.set_status(text)
 
-    def _open_settings(self) -> None:
-        """Open the settings window."""
-        safe_after(
-            self._root,
-            0,
-            lambda: SettingsWindow(self._root, self._config_manager),
-        )
+    def _append_line(self, line: str) -> None:
+        if self._window:
+            self._window.append_text(line)
+
+    def _show_window(self) -> None:
+        if self._window:
+            self._window.show()
 
     def _open_about(self) -> None:
         """Open the about window."""
-        safe_after(
-            self._root,
-            0,
-            lambda: AboutWindow(self._root),
-        )
+        safe_after(self._root, 0, lambda: AboutWindow(self._root))
 
     def _open_output_dir(self) -> None:
         """Open the output directory in file explorer."""
@@ -457,7 +492,7 @@ class HearsayApp:
             log.warning("Could not open directory: %s", path, exc_info=True)
 
     def _quit(self) -> None:
-        """Clean shutdown."""
+        """Clean shutdown (main thread)."""
         log.info("Shutting down %s", APP_NAME)
 
         # Run teardown synchronously — responsiveness doesn't matter at exit
@@ -465,18 +500,21 @@ class HearsayApp:
             self._recording = False
             self._session_gen += 1
             self._teardown_recording(
-                self._recorder, self._pipeline, self._engine,
-                self._writer, self._recording_start_time,
-                self._transcript_queue,
+                self._recorder, self._session, self._writer,
+                self._recording_start_time, self._transcript_queue,
             )
             self._recorder = None
-            self._pipeline = None
-            self._engine = None
+            self._session = None
             self._writer = None
             self._recording_start_time = None
         elif self._teardown_thread is not None:
             self._teardown_thread.join(timeout=30)
             self._teardown_thread = None
+
+        if self._worker is not None:
+            self._worker.stop()
+            self._worker.join(timeout=10)
+        self._mic_service.stop()
 
         if self._tray:
             self._tray.stop()

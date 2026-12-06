@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import time
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -25,11 +25,14 @@ from hearsay.constants import (
 )
 from hearsay.utils.threading_utils import StoppableThread
 
+if TYPE_CHECKING:
+    from hearsay.audio.mic_service import MicService
+
 log = logging.getLogger(__name__)
 
-# Device-open retry policy: PortAudio -9999 "Unanticipated host error" is
+# Loopback-open retry policy: PortAudio -9999 "Unanticipated host error" is
 # typically a transient device-busy state (e.g. the previous session's
-# stream still being released by the OS).
+# stream still being released by the OS). The mic's retry lives in MicService.
 _OPEN_ATTEMPTS = 5
 _OPEN_RETRY_DELAY_S = 2.0
 
@@ -127,22 +130,28 @@ class _SilenceMonitor:
 
 
 class AudioRecorder(StoppableThread):
-    """Record audio and push per-source AudioChunk windows to a queue.
+    """Record audio and hand per-source AudioChunk windows to a sink.
 
     All capture is callback-driven; the thread's own loop only waits on
     the stop event and cuts a window every CHUNK_DURATION_S of wall
     clock, so stop() takes effect within ~0.5s even when no system audio
     is playing (blocking loopback reads used to hang for tens of seconds).
 
+    The loopback stream is opened per session here; microphone audio comes
+    from the app-lifetime MicService, which this recorder subscribes to for
+    the session's duration (it never opens the mic itself).
+
     Args:
-        audio_queue: Queue to push AudioChunk objects.
+        on_chunk: Sink called from this thread with each AudioChunk window
+            (e.g. a transcription session's submit method). Must not block
+            for long, or stop() latency suffers.
         source: One of 'system', 'microphone', 'both'.
-        loopback_device_index: PyAudioWPatch device index for loopback.
-        mic_device_index: sounddevice device index for mic.
-        mic_device_name: Configured microphone name, resolved to a device at
-            open time (empty = system default). Preferred over mic_device_index.
+        loopback_device_index: PyAudioWPatch device index for loopback
+            (None = resolve loopback_device_name at open time).
         loopback_device_name: Configured system-audio device name (empty =
             default speakers).
+        mic_service: The app's MicService; required for 'microphone' and
+            'both' sources.
         on_fatal: Called from this thread when recording dies and no
             further audio will be captured. Not called for user stops.
         on_no_audio: Called from this thread when the session has captured no
@@ -153,30 +162,24 @@ class AudioRecorder(StoppableThread):
 
     def __init__(
         self,
-        audio_queue: queue.Queue,
+        on_chunk: Callable[[AudioChunk], None],
         source: str = AUDIO_SOURCE_SYSTEM,
         loopback_device_index: int | None = None,
-        mic_device_index: int | None = None,
         loopback_channels: int = 2,
         loopback_rate: int = 48000,
-        mic_channels: int = 1,
-        mic_rate: int = 44100,
-        mic_device_name: str = "",
         loopback_device_name: str = "",
+        mic_service: MicService | None = None,
         on_fatal: Callable[[Exception], None] | None = None,
         on_no_audio: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(name="AudioRecorder")
-        self.audio_queue = audio_queue
+        self.on_chunk = on_chunk
         self.source = source
         self.loopback_device_index = loopback_device_index
-        self.mic_device_index = mic_device_index
         self.loopback_channels = loopback_channels
         self.loopback_rate = loopback_rate
-        self.mic_channels = mic_channels
-        self.mic_rate = mic_rate
-        self.mic_device_name = mic_device_name
         self.loopback_device_name = loopback_device_name
+        self.mic_service = mic_service
         self.on_fatal = on_fatal
         self.on_no_audio = on_no_audio
 
@@ -212,180 +215,96 @@ class AudioRecorder(StoppableThread):
             buf = _SourceBuffer(AUDIO_SOURCE_SYSTEM)
             stream = self._open_loopback_stream(p, buf)
             try:
-                self._capture_windows([buf], [stream])
+                self._capture_windows([buf], [lambda: self._stream_active(stream)])
             finally:
                 self._close_stream(stream)
         finally:
             p.terminate()
 
     def _record_mic(self) -> None:
-        """Record microphone via sounddevice (callback mode, WASAPI)."""
-        import sounddevice as sd
-
-        channels = 1  # capture mono; PortAudio/WASAPI downmixes multi-channel mics
+        """Record the microphone by subscribing to the app's MicService."""
+        if not self._await_mic():
+            if self.stopped():
+                return
+            raise RuntimeError("Microphone stream could not be opened")
         buf = _SourceBuffer(AUDIO_SOURCE_MIC)
-
-        def make_callback(rate: int) -> Callable:
-            def callback(indata: np.ndarray, frames: int, time_info: object, status: object) -> None:
-                try:
-                    buf.append(resample(indata.copy(), rate, channels))
-                except Exception:
-                    log.error("Error in mic callback", exc_info=True)
-            return callback
-
-        stream = self._open_started_mic_stream(sd, make_callback, channels)
+        token = self.mic_service.subscribe(buf.append)
         try:
-            self._capture_windows([buf], [stream])
+            self._capture_windows([buf], [self.mic_service.is_active])
         finally:
-            self._close_sd_stream(stream)
+            self.mic_service.unsubscribe(token)
 
-    def _open_started_mic_stream(
-        self, sd: Any, make_callback: Callable[[int], Callable], channels: int
-    ) -> Any:
-        """Open *and start* the mic stream, recovering from a stale audio backend.
-
-        The device list PortAudio caches when the process starts can go stale if
-        a device changes state mid-run — a USB webcam that sleeps or is re-seated,
-        or the app having started while the device was briefly unavailable. That
-        surfaces as a PaErrorCode -9999 "Unanticipated host error" when the stream
-        *starts* (not when it opens), and it persists until PortAudio
-        re-enumerates. So on each failed attempt we terminate + re-initialize
-        sounddevice's PortAudio, re-resolve the device (its index may change), and
-        retry — letting the app self-heal instead of needing a manual restart.
-        """
-        last_exc: Exception | None = None
-        for attempt in range(1, _OPEN_ATTEMPTS + 1):
-            stream = None
+    def _await_mic(self) -> bool:
+        """Ask the MicService to (re)open the mic if needed; wait, honouring stop."""
+        if self.mic_service is None:
+            raise RuntimeError("No microphone service configured")
+        opened = self.mic_service.ensure_open()
+        while not self.stopped():
             try:
-                index, rate = self._resolve_mic_sounddevice()
-                stream = sd.InputStream(
-                    device=index,
-                    samplerate=rate,
-                    channels=channels,
-                    dtype="float32",
-                    callback=make_callback(rate),
-                )
-                stream.start()  # a stale device handle raises -9999 here, not on open
-                return stream
-            except Exception as exc:
-                last_exc = exc
-                log.warning(
-                    "Opening microphone stream failed (attempt %d/%d): %s",
-                    attempt, _OPEN_ATTEMPTS, exc,
-                )
-                if stream is not None:
-                    self._close_sd_stream(stream)
-                if attempt < _OPEN_ATTEMPTS:
-                    self._reinitialize_sounddevice(sd)
-                    if self.wait(timeout=_OPEN_RETRY_DELAY_S):
-                        break  # stop requested while retrying
-        raise RuntimeError(
-            f"Could not open microphone stream after {_OPEN_ATTEMPTS} attempts"
-        ) from last_exc
-
-    @staticmethod
-    def _reinitialize_sounddevice(sd: Any) -> None:
-        """Terminate + re-init sounddevice's PortAudio to refresh the device list."""
-        try:
-            sd._terminate()
-            sd._initialize()
-            log.info("Re-initialized audio backend to refresh the device list")
-        except Exception:
-            log.warning("Could not re-initialize audio backend", exc_info=True)
-
-    @staticmethod
-    def _close_sd_stream(stream: Any) -> None:
-        """Stop and close a sounddevice stream (its API differs from PyAudio's)."""
-        try:
-            stream.stop()
-        except Exception:
-            log.debug("sounddevice stream stop failed", exc_info=True)
-        try:
-            stream.close()
-        except Exception:
-            log.debug("sounddevice stream close failed", exc_info=True)
-
-    def _resolve_mic_sounddevice(self) -> tuple[int | None, int]:
-        """Resolve (sounddevice index, sample rate) for the mic-only path.
-
-        Honours an explicit mic_device_index (tests), then the configured
-        mic_device_name, then the default WASAPI input — falling back to
-        PortAudio's own default at self.mic_rate only if nothing resolves.
-        Uses the device's native sample rate; the callback resamples to 16kHz.
-        """
-        if self.mic_device_index is not None:
-            return self.mic_device_index, self.mic_rate
-
-        from hearsay.audio import devices
-
-        dev = devices.resolve_input_device(self.mic_device_name)
-        if dev is None and self.mic_device_name:
-            log.warning(
-                "Configured microphone %r not found; using default input",
-                self.mic_device_name,
-            )
-        if dev is None:
-            dev = devices.get_default_input_device()
-        if dev is None:
-            log.warning(
-                "No input device resolved; using PortAudio default at %dHz",
-                self.mic_rate,
-            )
-            return None, self.mic_rate
-
-        index = dev.index if (dev.index is not None and dev.index >= 0) else None
-        log.info(
-            "Microphone: %s (sd index=%s, rate=%d)", dev.name, index, dev.sample_rate
-        )
-        return index, dev.sample_rate
+                return bool(opened.result(timeout=0.5))
+            except FutureTimeout:
+                continue
+        return False
 
     def _record_both(self) -> None:
         """Record system audio and microphone as separate tagged streams.
 
-        Both streams are opened through the same PyAudioWPatch (PortAudio)
-        instance to avoid the COM/PortAudio initialisation conflict that
-        occurs when PyAudioWPatch and sounddevice run on the same thread.
-        Nothing is mixed: each source keeps its own buffer and the
-        pipeline transcribes them separately so transcripts can label who
-        was speaking. If one device fails, recording continues with the
-        other rather than losing the session.
+        Loopback is opened here through PyAudioWPatch; the mic comes from the
+        app-lifetime MicService (sounddevice, on its own thread — the two
+        libraries conflict when initialised on one thread). Nothing is mixed:
+        each source keeps its own buffer and the pipeline transcribes them
+        separately so transcripts can label who was speaking. If one source
+        fails, recording continues with the other rather than losing the
+        session.
         """
         import pyaudiowpatch as pyaudio
 
         p = pyaudio.PyAudio()
+        mic_token: int | None = None
         try:
             buffers: list[_SourceBuffer] = []
-            streams: list[Any] = []
+            alive: list[Callable[[], bool]] = []
+            stream = None
             try:
                 self._resolve_loopback_device()
                 lb_buf = _SourceBuffer(AUDIO_SOURCE_SYSTEM)
-                streams.append(self._open_loopback_stream(p, lb_buf))
+                stream = self._open_loopback_stream(p, lb_buf)
                 buffers.append(lb_buf)
+                alive.append(lambda: self._stream_active(stream))
             except Exception:
+                if self.stopped():
+                    return
                 log.error(
                     "System-audio capture unavailable — continuing with mic only",
                     exc_info=True,
                 )
 
-            mic_buf = _SourceBuffer(AUDIO_SOURCE_MIC)
             try:
-                streams.append(self._open_mic_stream_pyaudio(p, mic_buf))
-                buffers.append(mic_buf)
+                mic_ok = self._await_mic()
             except Exception:
-                log.error(
-                    "Microphone capture unavailable — continuing with system audio only",
-                    exc_info=True,
-                )
+                log.error("Microphone service unavailable", exc_info=True)
+                mic_ok = False
+            if mic_ok:
+                mic_buf = _SourceBuffer(AUDIO_SOURCE_MIC)
+                mic_token = self.mic_service.subscribe(mic_buf.append)
+                buffers.append(mic_buf)
+                alive.append(self.mic_service.is_active)
+            elif not self.stopped():
+                log.error("Microphone capture unavailable — continuing with system audio only")
 
+            if self.stopped():
+                return
             if not buffers:
                 raise RuntimeError("Neither system audio nor microphone could be opened")
 
             try:
-                self._capture_windows(buffers, streams)
+                self._capture_windows(buffers, alive)
             finally:
-                for stream in streams:
+                if stream is not None:
                     self._close_stream(stream)
         finally:
+            if mic_token is not None:
+                self.mic_service.unsubscribe(mic_token)
             p.terminate()
 
     # ── Stream helpers ─────────────────────────────────────────────
@@ -435,52 +354,6 @@ class AudioRecorder(StoppableThread):
             what="system-audio (loopback) stream",
         )
 
-    def _open_mic_stream_pyaudio(self, p: Any, buf: _SourceBuffer) -> Any:
-        import pyaudiowpatch as pyaudio
-
-        wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
-        mic_dev_index = -1
-        if self.mic_device_name:
-            mic_dev_index = self._find_pyaudio_wasapi_input(p, self.mic_device_name)
-            if mic_dev_index < 0:
-                log.warning(
-                    "Configured microphone %r not found for 'Both' mode; using default",
-                    self.mic_device_name,
-                )
-        if mic_dev_index < 0:
-            mic_dev_index = wasapi_info.get("defaultInputDevice", -1)
-        if mic_dev_index < 0:
-            raise RuntimeError("No default WASAPI input device")
-
-        mic_dev = p.get_device_info_by_index(mic_dev_index)
-        mic_channels = max(1, mic_dev["maxInputChannels"])
-        mic_rate = int(mic_dev["defaultSampleRate"])
-        log.info(
-            "Mic device for 'Both': %s (index=%d, ch=%d, rate=%d)",
-            mic_dev["name"], mic_dev_index, mic_channels, mic_rate,
-        )
-
-        def callback(in_data, frame_count, time_info, status_flags):
-            try:
-                audio = np.frombuffer(in_data, dtype=np.int16)
-                buf.append(resample(audio, mic_rate, mic_channels))
-            except Exception:
-                log.error("Error in mic callback", exc_info=True)
-            return (None, pyaudio.paContinue)
-
-        return self._open_with_retry(
-            lambda: p.open(
-                format=pyaudio.paInt16,
-                channels=mic_channels,
-                rate=mic_rate,
-                input=True,
-                input_device_index=mic_dev_index,
-                frames_per_buffer=_FRAMES_PER_BUFFER,
-                stream_callback=callback,
-            ),
-            what="microphone stream",
-        )
-
     def _open_with_retry(self, open_fn: Callable[[], Any], what: str) -> Any:
         last_exc: Exception | None = None
         for attempt in range(1, _OPEN_ATTEMPTS + 1):
@@ -499,34 +372,6 @@ class AudioRecorder(StoppableThread):
         ) from last_exc
 
     @staticmethod
-    def _find_pyaudio_wasapi_input(p: Any, name: str) -> int:
-        """Return a PyAudioWPatch WASAPI input device index matching *name*, or -1."""
-        import pyaudiowpatch as pyaudio
-
-        try:
-            api_index = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
-        except Exception:
-            api_index = None
-        candidates: list[tuple[int, str]] = []
-        for i in range(p.get_device_count()):
-            dev = p.get_device_info_by_index(i)
-            if dev.get("maxInputChannels", 0) <= 0 or dev.get("isLoopbackDevice"):
-                continue
-            if api_index is not None and dev.get("hostApi") != api_index:
-                continue
-            candidates.append((i, dev["name"]))
-        for i, nm in candidates:  # exact, then prefix, then substring
-            if nm == name:
-                return i
-        for i, nm in candidates:
-            if nm.startswith(name) or name.startswith(nm):
-                return i
-        for i, nm in candidates:
-            if name in nm or nm in name:
-                return i
-        return -1
-
-    @staticmethod
     def _close_stream(stream: Any) -> None:
         try:
             stream.stop_stream()
@@ -543,10 +388,25 @@ class AudioRecorder(StoppableThread):
         except Exception:
             return False
 
+    @staticmethod
+    def _check_alive(is_alive: Callable[[], bool]) -> bool:
+        try:
+            return bool(is_alive())
+        except Exception:
+            return False
+
     # ── Window cutting ─────────────────────────────────────────────
 
-    def _capture_windows(self, buffers: list[_SourceBuffer], streams: list[Any]) -> None:
-        """Cut a window from every source buffer each CHUNK_DURATION_S of wall clock."""
+    def _capture_windows(
+        self,
+        buffers: list[_SourceBuffer],
+        alive_checks: list[Callable[[], bool]],
+    ) -> None:
+        """Cut a window from every source buffer each CHUNK_DURATION_S of wall clock.
+
+        alive_checks[i] reports whether buffers[i]'s source is still capturing;
+        when every source has gone dead the session fails (-> on_fatal).
+        """
         session_start = time.monotonic()
         window_open = 0.0  # elapsed seconds when the current window began
         chunk_index = 0
@@ -558,12 +418,12 @@ class AudioRecorder(StoppableThread):
             self.wait(timeout=0.5)
             now = time.monotonic()
 
-            for i, stream in enumerate(streams):
-                if i not in dead_warned and not self._stream_active(stream):
+            for i, is_alive in enumerate(alive_checks):
+                if i not in dead_warned and not self._check_alive(is_alive):
                     dead_warned.add(i)
                     log.warning("Capture stream %d (%s) is no longer active",
                                 i, buffers[i].source if i < len(buffers) else "?")
-            if streams and len(dead_warned) == len(streams) and not self.stopped():
+            if alive_checks and len(dead_warned) == len(alive_checks) and not self.stopped():
                 raise RuntimeError("All capture streams stopped unexpectedly")
 
             # Silent-capture watchdog: a stream can stay "active" while the
@@ -597,7 +457,7 @@ class AudioRecorder(StoppableThread):
         chunk_index: int,
         window_start: float,
     ) -> bool:
-        """Queue one window's non-silent audio. Returns True if any was captured."""
+        """Emit one window's non-silent audio. Returns True if any was captured."""
         parts: dict[str, np.ndarray] = {}
         for buf in buffers:
             data = buf.cut()
@@ -613,19 +473,12 @@ class AudioRecorder(StoppableThread):
 
         chunk = AudioChunk(index=chunk_index, window_start=window_start, parts=parts)
         log.debug(
-            "Window %d queued (start=%.0fs, %s)",
+            "Window %d emitted (start=%.0fs, %s)",
             chunk_index, window_start,
             ", ".join(f"{s}={len(a)}" for s, a in parts.items()),
         )
-        while True:
-            try:
-                self.audio_queue.put(chunk, timeout=0.5)
-                return True
-            except queue.Full:
-                if self.stopped():
-                    # One final non-blocking attempt so stop never hangs here.
-                    try:
-                        self.audio_queue.put_nowait(chunk)
-                    except queue.Full:
-                        log.warning("Audio queue full at stop; dropped window %d", chunk_index)
-                    return True
+        try:
+            self.on_chunk(chunk)
+        except Exception:
+            log.error("on_chunk sink failed; dropped window %d", chunk_index, exc_info=True)
+        return True
