@@ -211,16 +211,14 @@ class MicService:
         def swap() -> bool:
             if device_name is not None:
                 self._device_name = device_name
-            if self._idle_closed():
-                self._close_stream()
-                if refresh_devices:
-                    self._reinitialize_sounddevice(self._sd_module())
-                return True  # nothing to reopen; the next acquire() opens it
-            self._swapping = True
+            idle = self._idle_closed()
+            self._swapping = not idle
             try:
                 self._close_stream()
-                if refresh_devices:
+                if refresh_devices:  # only with no stream open
                     self._reinitialize_sounddevice(self._sd_module())
+                if idle:
+                    return True  # nothing to reopen; the next acquire() opens it
                 return self._open_with_retry()
             finally:
                 self._swapping = False

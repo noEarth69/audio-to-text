@@ -100,6 +100,8 @@ class EndpointWatcher(StoppableThread):
         debounce_s: Quiet time after a notification before re-detecting.
         register: Hooks up device-change notifications (None = no
             notifications, e.g. tests that call notify() themselves).
+        start_timeout_s: How long start() waits for the first detection; a
+            later result is then reported through on_change.
     """
 
     def __init__(
@@ -108,26 +110,35 @@ class EndpointWatcher(StoppableThread):
         on_change: Callable[[OutputEndpoint], None] | None = None,
         debounce_s: float = 0.5,
         register: Register | None = None,
+        start_timeout_s: float = 5.0,
     ) -> None:
         super().__init__(name="EndpointWatcher")
         self._detect = detect or detect_output
         self._on_change = on_change
         self._debounce_s = debounce_s
         self._register = register
+        self._start_timeout_s = start_timeout_s
         self._pending = threading.Event()
-        self._ready = threading.Event()
         self._current = OutputEndpoint()
-
-    @property
-    def current(self) -> OutputEndpoint:
-        return self._current
+        # Guards the hand-over of the first detection: returned by start(),
+        # or — if start() stopped waiting — reported through on_change.
+        self._first_lock = threading.Lock()
+        self._first_done = False
+        self._start_gave_up = False
+        self._first_ready = threading.Event()
 
     def start(self) -> OutputEndpoint:  # type: ignore[override]
-        """Start watching; returns the initial detection (speakers on failure)."""
+        """Start watching; returns the initial detection (speakers on failure,
+        or if detection takes longer than start_timeout_s — its result then
+        arrives through on_change)."""
         super().start()
-        if not self._ready.wait(timeout=5.0):
-            log.warning("Output endpoint detection is slow; assuming speakers for now")
-        return self._current
+        self._first_ready.wait(timeout=self._start_timeout_s)
+        with self._first_lock:
+            if not self._first_done:
+                self._start_gave_up = True
+                log.warning("Output endpoint detection is slow; assuming speakers for now")
+                return OutputEndpoint()
+            return self._current
 
     def stop(self) -> None:
         super().stop()
@@ -143,8 +154,14 @@ class EndpointWatcher(StoppableThread):
         com = _com_initialize()
         unregister: Callable[[], None] | None = None
         try:
-            self._current = self._safe_detect(fallback=OutputEndpoint())
-            self._ready.set()
+            first = self._safe_detect(fallback=OutputEndpoint())
+            with self._first_lock:
+                self._first_done = True
+                late = self._start_gave_up
+                self._current = OutputEndpoint() if late else first
+            self._first_ready.set()
+            if late:
+                self._report(first)
             if self._register is not None:
                 try:
                     unregister = self._register(self.notify)
@@ -164,7 +181,7 @@ class EndpointWatcher(StoppableThread):
                     break
                 self._redetect()
         finally:
-            self._ready.set()
+            self._first_ready.set()
             if unregister is not None:
                 try:
                     unregister()
@@ -178,8 +195,11 @@ class EndpointWatcher(StoppableThread):
         # A failed detection on speakers changes nothing; on a headset it
         # falls back to speakers behaviour.
         fallback = previous if not previous.is_headset else OutputEndpoint()
-        endpoint = self._safe_detect(fallback=fallback)
-        if endpoint == previous:
+        self._report(self._safe_detect(fallback=fallback))
+
+    def _report(self, endpoint: OutputEndpoint) -> None:
+        """Make *endpoint* current and call on_change, unless nothing changed."""
+        if endpoint == self._current:
             return
         self._current = endpoint
         log.info("Default output changed: %s", describe(endpoint))

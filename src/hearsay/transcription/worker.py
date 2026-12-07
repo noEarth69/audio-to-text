@@ -333,7 +333,7 @@ class WorkerSession:
             ))
 
     def _process_utterance(
-        self, engine: Any, utterance: Utterance, index: int, echo_guard: bool = True,
+        self, engine: Any, utterance: Utterance, index: int, echo_guard: bool,
     ) -> None:
         """Transcribe one utterance and enqueue a source-tagged result."""
         if utterance.dictation is not None:

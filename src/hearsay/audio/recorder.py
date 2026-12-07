@@ -326,6 +326,9 @@ class AudioRecorder(StoppableThread):
             'both' sources.
         on_fatal: Called from this thread when recording dies and no
             further audio will be captured. Not called for user stops.
+        on_source_lost: Called from this thread with the source name when one
+            source of a Both session stops for good (e.g. system audio could
+            not be reopened on a new output) while the other keeps recording.
         on_no_audio: Called from this thread when the session has captured no
             audio for SILENCE_ALERT_S (device muted, unplugged, blocked, or
             wedged). Recording continues so it recovers if the device returns;
@@ -345,6 +348,7 @@ class AudioRecorder(StoppableThread):
         mic_service: MicService | None = None,
         on_fatal: Callable[[Exception], None] | None = None,
         on_no_audio: Callable[[], None] | None = None,
+        on_source_lost: Callable[[str], None] | None = None,
         speech_prob_factory: Callable[[], SpeechProb] | None = None,
     ) -> None:
         super().__init__(name="AudioRecorder")
@@ -357,6 +361,7 @@ class AudioRecorder(StoppableThread):
         self.mic_service = mic_service
         self.on_fatal = on_fatal
         self.on_no_audio = on_no_audio
+        self.on_source_lost = on_source_lost
         self.speech_prob_factory = speech_prob_factory
         self._ptt = _PttInbox()
         # Set by reopen_loopback(); the capture loop reopens loopback on it.
@@ -705,8 +710,14 @@ class AudioRecorder(StoppableThread):
                         if self._check_alive(is_alive):
                             continue
                     dead_warned.add(i)
-                    log.warning("Capture stream %d (%s) is no longer active",
-                                i, feeds[i].source if i < len(feeds) else "?")
+                    source = feeds[i].source if i < len(feeds) else "?"
+                    log.warning("Capture stream %d (%s) is no longer active", i, source)
+                    if (self.on_source_lost is not None and not self.stopped()
+                            and len(dead_warned) < len(alive_checks)):
+                        try:
+                            self.on_source_lost(source)
+                        except Exception:
+                            log.error("on_source_lost callback failed", exc_info=True)
                 if alive_checks and len(dead_warned) == len(alive_checks) and not self.stopped():
                     raise RuntimeError("All capture streams stopped unexpectedly")
 

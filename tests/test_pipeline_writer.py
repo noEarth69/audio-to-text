@@ -1856,6 +1856,23 @@ check(_bad.start() == OutputEndpoint(), "initial detection failure -> speakers f
 _bad.stop()
 
 
+_late = []
+_late_evt = threading.Event()
+
+
+def _slow_detect():
+    time.sleep(0.3)
+    return _headset
+
+
+_slow = EndpointWatcher(_slow_detect, lambda ep: (_late.append(ep), _late_evt.set()),
+                        debounce_s=0.05, register=None, start_timeout_s=0.05)
+check(_slow.start() == OutputEndpoint(), "slow initial detection: start() gives up, assumes speakers")
+check(_late_evt.wait(2.0) and _late == [_headset],
+      f"the late initial detection is reported as a change, not lost ({_late})")
+_slow.stop()
+
+
 def _broken_register(notify):
     raise OSError("RegisterEndpointNotificationCallback failed")
 

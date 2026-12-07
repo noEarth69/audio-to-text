@@ -25,6 +25,7 @@ from hearsay.constants import (
     APP_NAME,
     AUDIO_SOURCE_BOTH,
     AUDIO_SOURCE_MIC,
+    AUDIO_SOURCE_SYSTEM,
     TRANSCRIPT_POLL_MS,
 )
 from hearsay.dictation.hotkeys import (
@@ -212,11 +213,7 @@ class HearsayApp:
             on_change=lambda ep: safe_after(self._root, 0, self._on_output_changed, ep),
             register=register_device_changes,
         )
-        self._endpoint = self._endpoint_watcher.start()
-        self._route = plan_route(self._endpoint, self._config.mic_device_name)
-        log.info("Output: %s -> mic %r, echo guard %s", describe(self._endpoint),
-                 self._route.mic_name or "default", "on" if self._route.echo_guard else "off")
-        self._refresh_info()
+        self._set_endpoint(self._endpoint_watcher.start())
         # Give the tray icon a moment to appear before a notification.
         safe_after(self._root, 3000, self._maybe_bluetooth_tip)
 
@@ -229,10 +226,7 @@ class HearsayApp:
         """
         if self._quitting:
             return
-        self._endpoint = endpoint
-        self._route = route = plan_route(endpoint, self._config.mic_device_name)
-        log.info("Output changed: %s -> mic %r, echo guard %s", describe(endpoint),
-                 route.mic_name or "default", "on" if route.echo_guard else "off")
+        route = self._set_endpoint(endpoint)
         # Always reopen (with a fresh device list): even an unchanged name
         # ("" = default) may now resolve to a different device.
         self._mic_service.reopen(route.mic_name, refresh_devices=True)
@@ -240,7 +234,6 @@ class HearsayApp:
             self._session.set_echo_guard(route.echo_guard)
         if self._recorder is not None and not self._config.loopback_device_name:
             self._recorder.reopen_loopback()
-        self._refresh_info()
 
         what = "headset" if endpoint.is_headset else "speakers"
         mic = route.mic_name or "system default mic"
@@ -253,19 +246,29 @@ class HearsayApp:
             self._set_status(f"Ready — {notice}")
         self._maybe_bluetooth_tip()
 
+    def _set_endpoint(self, endpoint: OutputEndpoint) -> AudioRoute:
+        """Adopt *endpoint*: plan its route, log it, update the info line."""
+        self._endpoint = endpoint
+        self._route = route = plan_route(endpoint, self._config.mic_device_name)
+        log.info("Output: %s -> mic %r, echo guard %s", describe(endpoint),
+                 route.mic_name or "default", "on" if route.echo_guard else "off")
+        self._refresh_info()
+        return route
+
     def _maybe_bluetooth_tip(self) -> None:
         """Once ever: explain why a Bluetooth headset mic sounds worse."""
         endpoint = self._endpoint
         if not (endpoint.is_headset and endpoint.bluetooth) or self._config.bluetooth_tip_shown:
             return
+        if self._tray is None:
+            return  # keep the tip for when it can be shown
         log.info("Bluetooth headset in use (%s): its mic runs in hands-free mode, "
                  "which lowers audio quality and transcription accuracy", endpoint.name)
-        if self._tray:
-            self._tray.notify(
-                "Bluetooth headset detected. While its microphone is in use, Windows "
-                "switches it to hands-free mode, which lowers audio quality — "
-                "transcription may be less accurate than with a wired headset."
-            )
+        self._tray.notify(
+            "Bluetooth headset detected. While its microphone is in use, Windows "
+            "switches it to hands-free mode, which lowers audio quality — "
+            "transcription may be less accurate than with a wired headset."
+        )
         self._config.bluetooth_tip_shown = True
         self._config_manager.save()
 
@@ -382,8 +385,7 @@ class HearsayApp:
             log.info("Release-mic-when-idle set to %s", self._config.release_mic_when_idle)
             self._mic_service.set_release_when_idle(self._config.release_mic_when_idle)
         if self._route is not None:
-            self._route = plan_route(self._endpoint, self._config.mic_device_name)
-            self._refresh_info()
+            self._set_endpoint(self._endpoint)  # the configured mic may have changed
         if self._mic_name() != self._mic_service.device_name:
             log.info("Microphone setting changed; reopening mic")
             self._mic_service.reopen(self._mic_name())
@@ -508,6 +510,7 @@ class HearsayApp:
             mic_service=self._mic_service,
             on_fatal=self._on_recorder_fatal,
             on_no_audio=self._on_no_audio,
+            on_source_lost=self._on_source_lost,
         )
         self._recorder.start()
         if self._tray:
@@ -546,6 +549,21 @@ class HearsayApp:
                 "The session has been stopped."
             )
         self._stop_recording(final_status="Recording FAILED — session stopped")
+
+    def _on_source_lost(self, source: str) -> None:
+        """Recorder lost one source of a Both session (called from its thread)."""
+        safe_after(self._root, 0, self._handle_source_lost, source)
+
+    def _handle_source_lost(self, source: str) -> None:
+        if not self._recording:
+            return
+        lost, kept = (("System audio", "microphone") if source == AUDIO_SOURCE_SYSTEM
+                      else ("Microphone", "system audio"))
+        log.error("%s capture stopped mid-session; continuing with %s only", lost, kept)
+        if self._tray:
+            self._tray.notify(f"{lost} capture stopped. Recording continues with "
+                              f"the {kept} only.")
+        self._set_status(f"Recording... {lost} lost — {kept} only")
 
     def _on_no_audio(self) -> None:
         """Recorder reports a silent capture (called from its thread)."""
