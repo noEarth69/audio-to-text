@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import tkinter as tk
 from typing import Callable
 
@@ -14,6 +15,10 @@ from hearsay.constants import (
     AUDIO_SOURCE_MIC,
     AUDIO_SOURCE_SYSTEM,
 )
+from hearsay.dictation.push_to_talk import PTT_RECORDING, PTT_TRANSCRIBING
+from hearsay.output.live_layout import LiveLayout
+from hearsay.transcription.engine import TranscriptionResult
+from hearsay.ui.foreground import bring_to_front, is_foreground
 from hearsay.ui.window_icon import apply_window_icon
 
 log = logging.getLogger(__name__)
@@ -27,8 +32,17 @@ _SOURCE_LABELS = {
 _LABEL_TO_SOURCE = {label: source for source, label in _SOURCE_LABELS.items()}
 
 
+_PTT_RED = "#dc3232"
+
+# Greyed in-progress (partial) text sits after this mark, at the end of the
+# transcript; final text is inserted before it.
+_PARTIAL_MARK = "partial_start"
+_PARTIAL_TAG = "partial"
+
+
 class MainWindow(ctk.CTkToplevel):
-    """Compact main window: Start/Stop, source selector, status, transcript.
+    """Compact main window: Start/Stop, source selector, status, transcript,
+    push-to-talk indicator, and the dictation history.
 
     The window never changes its own recording state on click: Start calls
     ``on_start(source)`` and Stop calls ``on_stop()``; the app reports the
@@ -82,6 +96,9 @@ class MainWindow(ctk.CTkToplevel):
         )
         self._source_selector.pack(side="left")
 
+        # Push-to-talk indicator (hidden while idle)
+        self._ptt_label = ctk.CTkLabel(top, text="", font=("Segoe UI", 12, "bold"))
+
         # --- Info line: model · device · mic, plus badge slot ---
         info = ctk.CTkFrame(self, fg_color="transparent")
         info.pack(fill="x", padx=12, pady=(6, 0))
@@ -95,7 +112,7 @@ class MainWindow(ctk.CTkToplevel):
         )
         self._info_label.pack(side="left", fill="x", expand=True)
 
-        # Empty slot for a future headset/speakers badge (hidden while empty)
+        # Headset/speakers badge (hidden while empty)
         self._badge_label = ctk.CTkLabel(
             info,
             text="",
@@ -111,6 +128,27 @@ class MainWindow(ctk.CTkToplevel):
             state="disabled",
         )
         self._textbox.pack(fill="both", expand=True, padx=10, pady=(8, 5))
+        self._textbox.tag_config(_PARTIAL_TAG, foreground="gray")
+        self._layout = LiveLayout()  # paragraphs + greyed text of the current session
+        self._reset_partial_mark()
+
+        # --- Dictation history (push-to-talk; in memory only) ---
+        self._dictation_label = ctk.CTkLabel(
+            self,
+            text="Dictation (hold Right Ctrl)",
+            font=("Segoe UI", 11, "bold"),
+            text_color="gray",
+            anchor="w",
+        )
+        self._dictation_label.pack(fill="x", padx=12)
+        self._dictation_box = ctk.CTkTextbox(
+            self,
+            height=90,
+            wrap="word",
+            font=("Consolas", 12),
+            state="disabled",
+        )
+        self._dictation_box.pack(fill="x", padx=10, pady=(2, 5))
 
         # --- Bottom bar: session status + transcript controls ---
         bottom = ctk.CTkFrame(self)
@@ -204,44 +242,84 @@ class MainWindow(ctk.CTkToplevel):
         else:
             self._badge_label.pack_forget()
 
+    # --- Push-to-talk ---
+
+    def set_ptt_state(self, state: str) -> None:
+        """Indicator: red dot while held, "transcribing…" until text arrives."""
+        if state == PTT_RECORDING:
+            self._ptt_label.configure(text="● Dictating", text_color=_PTT_RED)
+        elif state == PTT_TRANSCRIBING:
+            self._ptt_label.configure(text="transcribing…", text_color="gray")
+        else:
+            self._ptt_label.pack_forget()
+            return
+        if not self._ptt_label.winfo_ismapped():
+            self._ptt_label.pack(side="right", padx=(10, 0))
+
+    def add_dictation(self, text: str) -> None:
+        """Append one dictation to the history (newest last)."""
+        self._dictation_box.configure(state="normal")
+        self._dictation_box.insert("end", f"[{time.strftime('%H:%M')}] {text}\n")
+        self._dictation_box.configure(state="disabled")
+        self._dictation_box.see("end")
+
     # --- Transcript ---
 
-    def _append(self, text: str) -> None:
+    def _reset_partial_mark(self) -> None:
+        self._textbox.mark_set(_PARTIAL_MARK, "end-1c")
+        self._textbox.mark_gravity(_PARTIAL_MARK, "left")
+
+    def _write(self, final_text: str, greyed: str) -> None:
+        """Append *final_text* before the greyed region, then redraw it as *greyed*."""
         self._textbox.configure(state="normal")
-        self._textbox.insert("end", text)
+        self._textbox.delete(_PARTIAL_MARK, "end-1c")
+        self._textbox.insert("end", final_text)
+        self._reset_partial_mark()
+        if greyed:
+            self._textbox.insert("end", greyed, _PARTIAL_TAG)
         self._textbox.configure(state="disabled")
         if self._autoscroll.get():
             self._textbox.see("end")
 
-    def append_text(self, text: str) -> None:
-        """Append a line to the transcript view."""
-        self._append(text + "\n")
+    def show_result(self, result: TranscriptionResult) -> None:
+        """Show a session result: a final joins the paragraphs (replacing its
+        source's greyed text); a partial updates the greyed text."""
+        if result.is_partial:
+            self._write("", self._layout.partial(result))
+        else:
+            self._write(self._layout.final(result), self._layout.greyed())
 
-    def append_separator(self, timestamp: str) -> None:
-        """Insert a visual divider marking the end of a recording session."""
-        self._append(f"\n--- Recording ended at {timestamp} ---\n\n")
+    def end_session(self, timestamp: str) -> None:
+        """Drop greyed text and insert a divider marking the end of a session."""
+        self._layout = LiveLayout()
+        self._write(f"\n\n--- Recording ended at {timestamp} ---\n\n", "")
 
     def clear(self) -> None:
         """Clear all transcript text."""
         self._textbox.configure(state="normal")
         self._textbox.delete("1.0", "end")
         self._textbox.configure(state="disabled")
+        self._layout = LiveLayout()
+        self._reset_partial_mark()
+
+    def set_ptt_key(self, key_label: str) -> None:
+        """Name the push-to-talk key in the dictation heading."""
+        self._dictation_label.configure(text=f"Dictation (hold {key_label})")
 
     # --- Visibility ---
 
     def show(self) -> None:
-        """Show and raise the window."""
-        self.deiconify()
-        self.lift()
-        self.focus_force()
+        """Show the window and bring it in front of other apps."""
+        bring_to_front(self)
 
     def hide(self) -> None:
         """Hide the window without destroying it."""
         self.withdraw()
 
     def toggle(self) -> None:
-        """Toggle visibility."""
-        if self.winfo_viewable():
+        """Hide the window if it is the active window; otherwise show it in
+        front (a window hidden behind other apps is raised, not hidden)."""
+        if self.winfo_viewable() and is_foreground(self):
             self.hide()
         else:
             self.show()

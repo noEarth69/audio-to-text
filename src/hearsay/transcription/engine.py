@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from hearsay.constants import DEFAULT_BEAM_SIZE
 from hearsay.utils.paths import get_models_dir
 
 log = logging.getLogger(__name__)
@@ -14,16 +15,19 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class TranscriptionResult:
-    """Result from transcribing one audio chunk."""
+    """Result from transcribing one utterance (or other audio clip)."""
 
     text: str
     segments: list[dict]  # [{start, end, text, source?}, ...]
     language: str
     language_probability: float
     chunk_index: int
-    window_start: float = 0.0  # wall-clock seconds since recording started
+    window_start: float = 0.0  # wall-clock start of the audio, seconds since recording started
     is_partial: bool = False  # in-progress text, superseded by a final; never written
     dictated: bool = False  # push-to-talk dictation rather than session audio
+    # Capture source of a session result ('system'/'microphone'); "" otherwise.
+    # A partial with no text clears that source's shown partial.
+    source: str = ""
 
 
 class TranscriptionEngine:
@@ -36,12 +40,16 @@ class TranscriptionEngine:
         compute_type: str = "int8",
         language: str = "en",
         vad_filter: bool = True,
+        beam_size: int = DEFAULT_BEAM_SIZE,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
         self.language = language
         self.vad_filter = vad_filter
+        # Read on every transcribe() call, so assigning a new value takes
+        # effect on the next job without reloading the model.
+        self.beam_size = beam_size
         self._model = None
 
     def load(self) -> None:
@@ -66,12 +74,20 @@ class TranscriptionEngine:
         self,
         audio: np.ndarray,
         chunk_index: int = 0,
+        vad_filter: bool | None = None,
+        beam_size: int | None = None,
     ) -> TranscriptionResult:
         """Transcribe a float32 16kHz mono audio array.
 
         Args:
             audio: Audio data as float32 numpy array at 16kHz.
             chunk_index: Index of this chunk (for ordering).
+            vad_filter: Override the engine's Whisper VAD setting for this
+                call (None = use ``self.vad_filter``). Session utterances are
+                already cut at pauses, so they pass False; push-to-talk
+                passes True.
+            beam_size: Override the engine's beam size for this call (None =
+                ``self.beam_size``). Partials pass 1: greedy is fastest.
 
         Returns:
             TranscriptionResult with text and segment details.
@@ -81,9 +97,12 @@ class TranscriptionEngine:
 
         segments_iter, info = self._model.transcribe(
             audio,
-            beam_size=5,
+            beam_size=max(1, int(self.beam_size if beam_size is None else beam_size)),
+            # Each job is independent audio; carrying the previous text
+            # forward only invites repetition loops across utterances.
+            condition_on_previous_text=False,
             language=self.language if self.language else None,
-            vad_filter=self.vad_filter,
+            vad_filter=self.vad_filter if vad_filter is None else vad_filter,
             vad_parameters={"min_silence_duration_ms": 500},
         )
 

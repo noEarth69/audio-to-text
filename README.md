@@ -17,6 +17,8 @@ No API calls, no cloud services -- everything runs on your machine.
 - **Microphone capture** -- record from your mic, or capture both sources together
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
 - **Main window** -- Start/Stop button, audio source selector, and a live transcript that fills in as you record
+- **Push-to-talk dictation** -- hold **Right Ctrl** in any application, speak, release: the text is pasted at your cursor
+- **Global hotkeys** -- **Ctrl+Alt+H** starts/stops a session and **Ctrl+Alt+L** shows/hides the window from any application; all hotkeys can be changed in Settings
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
 - **Markdown output** -- date-stamped `.md` transcripts saved to your chosen directory
@@ -74,12 +76,45 @@ Uninstall silently:
 
 1. The main window opens when Hearsay starts (or right-click the tray icon > **Show window**)
 2. Choose a source -- **System**, **Mic**, or **Both** -- and press **Start** (or use the tray menu: **Start Recording** > **System Audio**, **Microphone**, or **Both**)
-3. Audio is transcribed as you record -- lines appear in the window's live transcript with `[m:ss]` times and **Remote**/**Local** tags; the status line shows the model, compute device, and microphone
+3. Audio is transcribed as you record, one utterance at a time -- text appears shortly after each speaker pauses (at least every ~15 s for a non-stop speaker), as paragraphs in the window's live transcript -- a new `[m:ss]` time and **Remote**/**Local** tag starts a paragraph when the other side speaks or after a pause of 2 s or more; the status line shows the model, compute device, and microphone
 4. Press **Stop** (or **Stop Recording** in the tray) when done -- a timestamped `.md` file is saved to your output directory
 
 Closing the window hides it to the tray; recording continues. Start/Stop in the window and the tray control the same session, and the source can't be changed while recording.
 
-In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech.
+In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech (see [Headset or speakers](#headset-or-speakers)). While someone is speaking, their words so far appear greyed at the end of their paragraph (updated about once a second) and turn into the final text when they pause. Greyed text is never saved to the transcript.
+
+### Headset or speakers
+
+Hearsay checks whether Windows' default output is a headset (or headphones) or speakers, at startup and whenever the default output changes, and shows a 🎧 **Headset** or 🔊 **Speakers** badge next to the active mic in the main window.
+
+- **Headset:** Hearsay records from the headset's own microphone, overriding the mic chosen in Settings, and turns the echo filter off -- nothing from the speakers can reach your mic, so if you repeat words the remote side just said, they are kept.
+- **Speakers:** Hearsay records from the mic chosen in Settings (or the Windows default) and filters the mic's echo of remote speech.
+- **Plugging in or unplugging a headset mid-session:** the session keeps recording. The mic switches over (about a one-second gap), system-audio capture follows the new default output, the echo filter follows the new setup, and a tray notification and the window's status line say what changed. (If you chose a specific system-audio device in Settings, it stays on that device.)
+- **Bluetooth headsets** work the same way. The first time one is detected, Hearsay explains in a notification that Windows switches a Bluetooth headset to hands-free mode while its mic is in use, which lowers audio quality and transcription accuracy.
+- If detection isn't possible, Hearsay behaves as on speakers.
+
+### Push-to-talk dictation
+
+Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anywhere in Windows, speak, and release. Hearsay transcribes what you said and pastes it at the cursor of the focused window (Notepad, a browser text field, chat, email...), followed by a single space so consecutive dictations flow together. The half-second before you pressed the key is included, so your first word isn't clipped.
+
+- A tap shorter than 0.3 s is ignored, and pressing any other key while Right Ctrl is held (e.g. **Ctrl+C**) cancels the dictation, so normal Ctrl shortcuts keep working.
+- Pasting goes through the clipboard; your previous clipboard text is restored right afterwards (non-text clipboard content such as an image is not preserved). Nothing is pasted when nothing was heard.
+- The main window shows a red **Dictating** dot while the key is held, then "transcribing..." until the text arrives; each dictation is also listed in the window's **Dictation** history, in case it pasted into the wrong place.
+- Dictation outside a session is never written to disk.
+- **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While Right Ctrl is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
+- **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
+
+### Hotkeys
+
+These work while any other application has focus:
+
+| Hotkey | Action |
+|--------|--------|
+| **Right Ctrl** (hold) | Push-to-talk dictation |
+| **Ctrl+Alt+H** | Start / stop a session (same as the window's Start/Stop; uses the source selected in the window) |
+| **Ctrl+Alt+L** | Show / hide the main window (a window hidden behind other apps is brought to the front) |
+
+To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need two modifiers (e.g. Ctrl+Alt, Ctrl+Shift) so they don't double as an app shortcut like Ctrl+C or Alt+F4; Windows-key combinations, Ctrl+Alt+Del and Ctrl+Shift+Esc are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
 
 ## Hardware Requirements
 
@@ -91,6 +126,16 @@ In **Both** mode each source is transcribed separately and labeled (**Remote** f
 
 A 1-hour recording transcribes in ~7 min on GPU or ~60 min on CPU.
 
+**Beam size** (Settings): `1` is greedy decoding (fastest), larger values search more candidates for slightly better accuracy at some extra latency. The default is 5. A change applies to the next transcription job -- no restart needed.
+
+To compare models and beam sizes on your own hardware, run the benchmark from the project venv:
+
+```bash
+python scripts/benchmark_models.py              # add --record 30 to include your own voice, --distil for distil-large-v3
+```
+
+It synthesizes reference speech to WAV with Windows speech synthesis (never played aloud), cuts it into 3 s / 8 s / 15 s utterances (clean and with pink noise mixed in at 10 dB / 0 dB SNR), and prints load time, median/p90 latency, WER, and peak VRAM for `small.en`, `medium.en`, and `turbo` (CUDA float16, beam 1 and 5) plus `small.en` on CPU int8. It refuses to run while a Hearsay session is recording.
+
 ## Project Structure
 
 ```
@@ -100,10 +145,16 @@ src/hearsay/
 ├── app.py                   # Application orchestrator
 ├── config.py                # AppConfig + ConfigManager (JSON in %APPDATA%)
 ├── constants.py             # App name, model table, defaults
+├── dictation/
+│   ├── push_to_talk.py      # PttStateMachine, DictationController, Dictation, DictationJob
+│   ├── hotkeys.py           # Hotkey bindings, KeyRouter (PTT / combos / capture), pynput listener
+│   └── paster.py            # Clipboard save / Ctrl+V / restore paste
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
+│   ├── endpoints.py         # Headset vs speakers detection, device-change watcher (pycaw)
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
 │   ├── recorder.py          # AudioRecorder thread (per session)
+│   ├── segmenter.py         # UtteranceSegmenter: Silero VAD, cuts speech at pauses
 │   └── resampler.py         # Resample to 16kHz mono float32
 ├── transcription/
 │   ├── gpu_detect.py        # Detect CUDA, recommend model
@@ -111,20 +162,23 @@ src/hearsay/
 │   ├── engine.py            # TranscriptionEngine (faster-whisper)
 │   └── worker.py            # App-lifetime TranscriptionWorker (model loaded once)
 ├── output/
-│   ├── formatter.py         # Timestamp formatting
+│   ├── formatter.py         # Timestamps, shared paragraph breaks
+│   ├── live_layout.py       # Live view: paragraphs + greyed in-progress text
 │   └── markdown_writer.py   # Write .md transcripts
 ├── ui/
 │   ├── tray.py              # System tray icon (pystray)
 │   ├── wizard.py            # First-run setup wizard
-│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript)
+│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript, dictation)
 │   ├── about_window.py      # About dialog
-│   ├── settings_window.py   # Settings editor
+│   ├── settings_window.py   # Settings editor (incl. press-a-key hotkey fields)
+│   ├── foreground.py        # Win32 foreground check / bring-to-front
 │   ├── window_icon.py       # Title-bar icon helper (Hearsay logo)
 │   ├── icons.py             # Programmatic icon generation
 │   └── theme.py             # customtkinter theme
 └── utils/
     ├── paths.py             # %APPDATA%\Hearsay directories
     ├── logging_setup.py     # File + console logging
+    ├── single_instance.py   # One running copy; a relaunch shows its window
     └── threading_utils.py   # StoppableThread, safe_after
 ```
 
@@ -164,6 +218,8 @@ See [RELEASING.md](RELEASING.md) for instructions on creating GitHub releases wi
 - **sounddevice** -- Microphone capture
 - **customtkinter** -- Modern UI
 - **pystray + Pillow** -- System tray
+- **pynput** -- Global push-to-talk key and Ctrl+V
+- **pycaw + comtypes** -- Headset/speakers detection (Windows Core Audio)
 - **PyInstaller + Inno Setup** -- Build and install
 
 ## Contact

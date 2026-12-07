@@ -116,9 +116,12 @@ class _CommandThread(StoppableThread):
 class MicService:
     """The app's single microphone stream.
 
-    Opened once at app start and kept open for the app's lifetime. Captured
+    Opened once at app start and kept open for the app's lifetime — unless
+    *release_when_idle* is set, in which case the stream is opened only while
+    a user holds it (``acquire()``/``release()``: push-to-talk capture, a
+    session) and closed again when the last one lets go. Captured
     audio is resampled to 16 kHz mono float32 and handed to every subscriber
-    (a session's recorder, later push-to-talk capture). The last PREROLL_S of
+    (a session's recorder, push-to-talk capture). The last PREROLL_S of
     audio is kept so a new subscriber can start slightly in the past.
 
     All stream operations (open, start, close, PortAudio re-init) run on one
@@ -131,6 +134,7 @@ class MicService:
         sd_module: sounddevice module (injectable for tests).
         resolve_device: Maps a device name to (sounddevice index, sample rate).
         retry_delay_s: Pause between failed open attempts.
+        release_when_idle: Keep the stream closed while nobody has acquired it.
     """
 
     def __init__(
@@ -140,6 +144,7 @@ class MicService:
         sd_module: Any = None,
         resolve_device: Callable[[str], tuple[int | None, int]] | None = None,
         retry_delay_s: float = _OPEN_RETRY_DELAY_S,
+        release_when_idle: bool = False,
     ) -> None:
         self._device_name = device_name
         self._sd = sd_module
@@ -156,18 +161,23 @@ class MicService:
         # stream is about to come back, so it must not read as dead.
         self._swapping = False
         self._thread: _CommandThread | None = None
+        # Owner-thread state: how many users hold the mic (acquire/release),
+        # and whether the stream closes when that count drops to zero.
+        self._release_when_idle = release_when_idle
+        self._users = 0
 
     # ── Lifecycle ──────────────────────────────────────────────────
 
     def start(self) -> Future:
         """Start the owner thread and begin opening the stream (non-blocking).
 
-        Returns the open's future (True once the stream is running).
+        Returns the open's future (True once the stream is running). With
+        release_when_idle and no users, nothing opens and it resolves False.
         """
         if self._thread is None:
             self._thread = _CommandThread(name="MicService")
             self._thread.start()
-        return self.ensure_open()
+        return self._submit(self._open_unless_idle)
 
     def stop(self, timeout: float = 5.0) -> None:
         """Close the stream and end the owner thread."""
@@ -183,27 +193,70 @@ class MicService:
             log.warning("Mic service did not close cleanly", exc_info=True)
         thread.join(timeout=timeout)
         self._thread = None
+        self._users = 0
 
     def ensure_open(self) -> Future:
         """Open the stream if it isn't running. Resolves to True when open."""
         return self._submit(self._open_if_needed)
 
-    def reopen(self, device_name: str | None = None) -> Future:
+    def reopen(self, device_name: str | None = None, refresh_devices: bool = False) -> Future:
         """Swap to *device_name* (or re-open the current one).
 
         Subscribers stay attached and resume receiving from the new stream.
+        With *refresh_devices*, PortAudio re-enumerates first — needed after a
+        device was plugged in or removed, or the name would resolve against
+        the stale list (silently falling back to the default mic).
         Resolves to True when the new stream is open.
         """
         def swap() -> bool:
             if device_name is not None:
                 self._device_name = device_name
-            self._swapping = True
+            idle = self._idle_closed()
+            self._swapping = not idle
             try:
                 self._close_stream()
+                if refresh_devices:  # only with no stream open
+                    self._reinitialize_sounddevice(self._sd_module())
+                if idle:
+                    return True  # nothing to reopen; the next acquire() opens it
                 return self._open_with_retry()
             finally:
                 self._swapping = False
         return self._submit(swap)
+
+    def acquire(self) -> Future:
+        """Register a user of the mic and open the stream if needed.
+
+        Pair every call with release(). Resolves to True when open.
+        """
+        def do_acquire() -> bool:
+            self._users += 1
+            return self._open_if_needed()
+        return self._submit(do_acquire)
+
+    def release(self) -> Future:
+        """Drop a user registered by acquire(); with release_when_idle, the
+        stream closes when the last user lets go."""
+        def do_release() -> None:
+            self._users = max(0, self._users - 1)
+            if self._idle_closed():
+                self._close_stream()
+                log.info("Microphone released (idle)")
+        return self._submit(do_release)
+
+    def set_release_when_idle(self, enabled: bool) -> Future:
+        """Change the idle policy: close the idle stream now, or open it."""
+        def apply() -> bool:
+            self._release_when_idle = enabled
+            if self._idle_closed():
+                self._close_stream()
+                return False
+            return self._open_if_needed()
+        return self._submit(apply)
+
+    @property
+    def release_when_idle(self) -> bool:
+        return self._release_when_idle
 
     @property
     def device_name(self) -> str:
@@ -271,6 +324,15 @@ class MicService:
             import sounddevice as sd
             self._sd = sd
         return self._sd
+
+    def _idle_closed(self) -> bool:
+        """Owner thread: True when the stream should stay closed right now."""
+        return self._release_when_idle and self._users == 0
+
+    def _open_unless_idle(self) -> bool:
+        if self._idle_closed():
+            return False
+        return self._open_if_needed()
 
     def _open_if_needed(self) -> bool:
         if self.is_active():

@@ -7,8 +7,12 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from hearsay.constants import PARAGRAPH_GAP_S, SOURCE_LABELS
+from hearsay.constants import DICTATED_MARKER, SOURCE_LABELS
 from hearsay.output.formatter import (
+    BREAK_LABEL,
+    BREAK_PARAGRAPH,
+    BREAK_SPACE,
+    ParagraphBreaks,
     clean_transcript_text,
     make_title,
 )
@@ -29,7 +33,7 @@ _LABEL_RE = re.compile(
 
 
 class MarkdownWriter:
-    """Writes transcript results to a .md file, appending as chunks arrive."""
+    """Writes transcript results to a .md file, appending one per utterance."""
 
     def __init__(self, output_dir: str | Path, title: str | None = None) -> None:
         self.output_dir = Path(output_dir)
@@ -41,9 +45,8 @@ class MarkdownWriter:
         self._header_written = False
         self._body_written = False
 
-        # Track absolute timing across chunks for gap-based paragraph breaks
-        self._last_segment_end: float | None = None
-        self._last_source: str | None = None
+        # Labels and paragraph breaks (shared with the live view)
+        self._breaks = ParagraphBreaks()
         self._language: str = "en"
 
     @property
@@ -59,12 +62,20 @@ class MarkdownWriter:
         log.info("Transcript file created: %s", self.file_path)
 
     def append(self, result: TranscriptionResult) -> None:
-        """Append a transcription result using segment-level gap detection.
+        """Append one utterance's result using segment-level gap detection.
 
-        A bold source label is inserted whenever the audio source changes
+        Segment times are wall-clock (``window_start`` is the utterance's
+        session-relative start). A bold source label is inserted whenever the audio source changes
         (a single-source recording therefore gets exactly one label at the
         top). Within a source, a long silence still starts a new paragraph.
+
+        A push-to-talk dictation (``result.dictated``) is its own paragraph,
+        opened with the *(dictated)* marker (after the label on a source
+        switch); speech after it starts a new paragraph too.
         """
+        if result.is_partial:
+            return  # in-progress text is display-only; its final follows
+
         if not self._header_written:
             self._write_header()
 
@@ -75,43 +86,49 @@ class MarkdownWriter:
             return
 
         pieces: list[str] = []
+        marker_pending = result.dictated  # once, before the dictation's first segment
 
         for seg in result.segments:
             seg_text = seg["text"].strip()
             if not seg_text:
                 continue
-            seg_start = result.window_start + seg["start"]
             source = seg.get("source")
+            kind = self._breaks.place(
+                source,
+                result.window_start + seg["start"],
+                result.window_start + seg["end"],
+                dictated=result.dictated,
+                opens_dictation=marker_pending,
+            )
 
-            if source and source != self._last_source:
+            if kind == BREAK_LABEL:
                 label = SOURCE_LABELS.get(source, source.title())
                 first = not self._body_written and not pieces
-                pieces.append(
-                    ("" if first else "\n\n")
-                    + f"**{label}:** "
-                )
-                self._last_source = source
-            elif self._last_segment_end is not None:
-                gap = seg_start - self._last_segment_end
-                pieces.append("\n\n" if gap >= PARAGRAPH_GAP_S else " ")
+                pieces.append(("" if first else "\n\n") + f"**{label}:** ")
+            elif kind == BREAK_PARAGRAPH:
+                pieces.append("\n\n")
+            elif kind == BREAK_SPACE:
+                pieces.append(" ")
 
+            if marker_pending:
+                pieces.append(f"{DICTATED_MARKER} ")
+                marker_pending = False
             pieces.append(seg_text)
-            self._last_segment_end = result.window_start + seg["end"]
 
         if pieces:
             with open(self.file_path, "a", encoding="utf-8") as f:
                 f.write("".join(pieces))
             self._body_written = True
 
-        log.debug("Appended chunk %d to %s", result.chunk_index, self.file_path)
+        log.debug("Appended utterance %d to %s", result.chunk_index, self.file_path)
 
     def _append_fallback(self, result: TranscriptionResult) -> None:
-        """Fallback for results with empty segments (e.g. after dedup)."""
+        """Fallback for results that carry text but no segments."""
         text = result.text.strip()
         if not text:
             return
         with open(self.file_path, "a", encoding="utf-8") as f:
-            if self._last_segment_end is not None:
+            if self._breaks.last_end is not None:
                 f.write(" ")
             f.write(text)
         self._body_written = True

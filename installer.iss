@@ -20,6 +20,9 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 CloseApplications=yes
+; Created by the running app (src/hearsay/utils/single_instance.py): Setup and
+; Uninstall ask to close Hearsay instead of replacing files under it.
+AppMutex=HearsaySingleInstance
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\Hearsay.exe
