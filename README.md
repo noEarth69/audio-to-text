@@ -124,7 +124,7 @@ To change one, open **Settings > Hotkeys**, click its field, and press the new k
 | NVIDIA GPU (4 GB VRAM) | `small.en` (float16) | ~4x real-time |
 | CPU only | `small.en` (int8) | ~1x real-time |
 
-A 1-hour recording transcribes in ~7 min on GPU or ~60 min on CPU.
+Transcription runs while you record. On a GPU text appears about a second after each pause; on CPU (~1x real-time) text can fall behind during long stretches of speech.
 
 **Beam size** (Settings): `1` is greedy decoding (fastest), larger values search more candidates for slightly better accuracy at some extra latency. The default is 5. A change applies to the next transcription job -- no restart needed.
 
