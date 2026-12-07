@@ -85,7 +85,7 @@ In **Both** mode each source is transcribed separately and labeled (**Remote** f
 
 ### Push-to-talk dictation
 
-Hold **Right Ctrl** anywhere in Windows, speak, and release. Hearsay transcribes what you said and pastes it at the cursor of the focused window (Notepad, a browser text field, chat, email...), followed by a single space so consecutive dictations flow together. The half-second before you pressed the key is included, so your first word isn't clipped.
+Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anywhere in Windows, speak, and release. Hearsay transcribes what you said and pastes it at the cursor of the focused window (Notepad, a browser text field, chat, email...), followed by a single space so consecutive dictations flow together. The half-second before you pressed the key is included, so your first word isn't clipped.
 
 - A tap shorter than 0.3 s is ignored, and pressing any other key while Right Ctrl is held (e.g. **Ctrl+C**) cancels the dictation, so normal Ctrl shortcuts keep working.
 - Pasting goes through the clipboard; your previous clipboard text is restored right afterwards (non-text clipboard content such as an image is not preserved). Nothing is pasted when nothing was heard.
@@ -104,7 +104,7 @@ These work while any other application has focus:
 | **Ctrl+Alt+H** | Start / stop a session (same as the window's Start/Stop; uses the source selected in the window) |
 | **Ctrl+Alt+L** | Show / hide the main window (a window hidden behind other apps is brought to the front) |
 
-To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need Ctrl or Alt; Windows-key combinations and Ctrl+Alt+Del are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
+To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need two modifiers (e.g. Ctrl+Alt, Ctrl+Shift) so they don't double as an app shortcut like Ctrl+C or Alt+F4; Windows-key combinations, Ctrl+Alt+Del and Ctrl+Shift+Esc are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
 
 ## Hardware Requirements
 

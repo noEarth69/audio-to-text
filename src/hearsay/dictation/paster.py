@@ -207,7 +207,7 @@ _keyboard_controller: Any = None
 
 def send_ctrl_v() -> None:
     """Send Ctrl+V to the focused window via pynput (left Ctrl, so the
-    push-to-talk listener never mistakes it for Right Ctrl)."""
+    push-to-talk listener never mistakes it for the default Right Ctrl)."""
     global _keyboard_controller
     from pynput.keyboard import Controller, Key
 

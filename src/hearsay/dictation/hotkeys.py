@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 
 VK_ESCAPE = 0x1B
 VK_DELETE = 0x2E
+_TASK_MANAGER_MODIFIERS = frozenset({"ctrl", "shift"})  # with Esc: Task Manager
 VK_LCONTROL = 0xA2
 VK_RMENU = 0xA5  # Right Alt — AltGr on many layouts
 
@@ -66,7 +67,6 @@ _KEY_NAMES.update({0x41 + i: chr(ord("a") + i) for i in range(26)})
 _VK_OF_NAME = {name: vk for vk, name in _KEY_NAMES.items()}
 
 _SIDE_LABEL = {"_l": "Left", "_r": "Right"}
-_BASE_LABEL = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "cmd": "Win"}
 
 # Keys that may be held for push-to-talk: they type nothing while held.
 _PTT_ALLOWED = (
@@ -87,6 +87,11 @@ def key_token(vk: int) -> str:
     return f"<{name if name is not None else vk}>"
 
 
+def ptt_key_token(vk: int) -> str:
+    """Config token of a push-to-talk key: a bare name (``ctrl_r``, ``f8``)."""
+    return _KEY_NAMES.get(vk, f"<{vk}>")
+
+
 def key_label(vk: int) -> str:
     """Human label of one key: ``H``, ``F5``, ``Right Ctrl``, ``Page Up``."""
     name = _KEY_NAMES.get(vk)
@@ -94,10 +99,10 @@ def key_label(vk: int) -> str:
         return f"Key {vk}"
     if _is_char_key(vk):
         return name.upper()
-    if name[-2:] in _SIDE_LABEL and name[:-2] in _BASE_LABEL:
-        return f"{_SIDE_LABEL[name[-2:]]} {_BASE_LABEL[name[:-2]]}"
-    if name in _BASE_LABEL:
-        return _BASE_LABEL[name]
+    if name[-2:] in _SIDE_LABEL and name[:-2] in _MODIFIER_LABEL:
+        return f"{_SIDE_LABEL[name[-2:]]} {_MODIFIER_LABEL[name[:-2]]}"
+    if name in _MODIFIER_LABEL:
+        return _MODIFIER_LABEL[name]
     if name[0] == "f" and name[1:].isdigit():
         return name.upper()
     return name.replace("_", " ").title()
@@ -185,9 +190,12 @@ DEFAULT_BINDINGS = HotkeyBindings(
     DEFAULT_PTT_KEY, DEFAULT_HOTKEY_TOGGLE_SESSION, DEFAULT_HOTKEY_TOGGLE_WINDOW,
 )
 
-PTT_FIELD = "Push-to-talk key"
-SESSION_FIELD = "Start/stop session"
-WINDOW_FIELD = "Show/hide window"
+# Label of each HotkeyBindings field, in display order (Settings uses these)
+FIELD_LABELS = {
+    "ptt_key": "Push-to-talk (hold)",
+    "toggle_session": "Start/stop session",
+    "toggle_window": "Show/hide window",
+}
 
 
 def _ptt_problem(text: str) -> str | None:
@@ -209,30 +217,36 @@ def _combo_problem(text: str) -> str | None:
         return str(exc)
     if "cmd" in combo.modifiers:
         return "Windows-key combinations belong to Windows."
-    if not combo.modifiers & {"ctrl", "alt"}:
-        return "needs Ctrl or Alt (otherwise it would type into your apps)."
+    # Hotkeys aren't swallowed: the focused app sees them too, so a
+    # one-modifier shortcut (Ctrl+C, Alt+F4, Alt+Tab) would act there as well.
+    if len(combo.modifiers) < 2:
+        return ("needs two modifiers, e.g. Ctrl+Alt — one-modifier shortcuts like "
+                "Ctrl+C or Alt+F4 would also act in the focused app.")
     if combo.vk == VK_DELETE and {"ctrl", "alt"} <= combo.modifiers:
         return "Ctrl+Alt+Del belongs to Windows."
+    if combo.vk == VK_ESCAPE and _TASK_MANAGER_MODIFIERS <= combo.modifiers:
+        return "Ctrl+Shift+Esc belongs to Windows."
     return None
 
 
 def validate_bindings(bindings: HotkeyBindings) -> str | None:
     """What is wrong with *bindings* (a sentence naming the field), or None."""
+    ptt_name, session_name, window_name = FIELD_LABELS.values()
     for field_name, problem in (
-        (PTT_FIELD, _ptt_problem(bindings.ptt_key)),
-        (SESSION_FIELD, _combo_problem(bindings.toggle_session)),
-        (WINDOW_FIELD, _combo_problem(bindings.toggle_window)),
+        (ptt_name, _ptt_problem(bindings.ptt_key)),
+        (session_name, _combo_problem(bindings.toggle_session)),
+        (window_name, _combo_problem(bindings.toggle_window)),
     ):
         if problem:
             return f"{field_name}: {problem}"
     session = parse_combo(bindings.toggle_session)
     window = parse_combo(bindings.toggle_window)
     if session == window:
-        return f"{SESSION_FIELD} and {WINDOW_FIELD} are both {session.label()}."
+        return f"{session_name} and {window_name} are both {session.label()}."
     ptt = parse_ptt_key(bindings.ptt_key)
-    for field_name, combo in ((SESSION_FIELD, session), (WINDOW_FIELD, window)):
+    for field_name, combo in ((session_name, session), (window_name, window)):
         if combo.vk == ptt:
-            return f"{PTT_FIELD} {key_label(ptt)} is also the key of {field_name}."
+            return f"{ptt_name} key {key_label(ptt)} is also the key of {field_name}."
     return None
 
 
@@ -368,6 +382,7 @@ class KeyRouter:
             try:
                 down = self._is_down(held)
             except Exception:
+                log.debug("Key state check failed; skipping resync", exc_info=True)
                 return
             if not down:
                 self._held.discard(held)
@@ -378,8 +393,7 @@ class KeyRouter:
     def _capture_key(self, vk: int, actions: list[Callable[[], None]]) -> None:
         kind, on_done = self._capture  # type: ignore[misc]
         if kind == CAPTURE_KEY:
-            # A push-to-talk key is stored as a bare name: "ctrl_r", "f8"
-            result = None if vk == VK_ESCAPE else _KEY_NAMES.get(vk, f"<{vk}>")
+            result = None if vk == VK_ESCAPE else ptt_key_token(vk)
         else:
             if vk in _MODIFIER_OF:
                 return  # keep waiting for the main key

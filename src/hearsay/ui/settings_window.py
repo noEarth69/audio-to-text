@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import tkinter as tk
 from dataclasses import replace
 from tkinter import filedialog
 from typing import Callable
@@ -22,6 +23,7 @@ from hearsay.constants import (
 from hearsay.dictation.hotkeys import (
     CAPTURE_COMBO,
     CAPTURE_KEY,
+    FIELD_LABELS,
     KeyRouter,
     display_binding,
     validate_bindings,
@@ -32,12 +34,13 @@ from hearsay.utils.threading_utils import safe_after
 
 log = logging.getLogger(__name__)
 
-# Hotkey fields: (HotkeyBindings field, label, capture kind)
-_HOTKEY_FIELDS = (
-    ("ptt_key", "Push-to-talk (hold)", CAPTURE_KEY),
-    ("toggle_session", "Start/stop session", CAPTURE_COMBO),
-    ("toggle_window", "Show/hide window", CAPTURE_COMBO),
-)
+# Capture kind of each HotkeyBindings field (labels: FIELD_LABELS)
+_HOTKEY_KINDS = {
+    "ptt_key": CAPTURE_KEY,
+    "toggle_session": CAPTURE_COMBO,
+    "toggle_window": CAPTURE_COMBO,
+}
+_HOTKEY_ERROR_COLOR = "#d9534f"
 _HOTKEY_HINT = "Click a field, then press the new key or combination. Esc cancels."
 _CAPTURE_FOCUS_POLL_MS = 300
 
@@ -100,6 +103,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._hotkeys = hotkeys
         self._bindings = config_manager.bindings()
         self._capturing: str | None = None  # HotkeyBindings field being captured
+        self._watching_focus = False
         self._hotkey_buttons: dict[str, ctk.CTkButton] = {}
 
         self._build_ui()
@@ -170,7 +174,8 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(scroll, text="Hotkeys", font=("Segoe UI", 14, "bold")).pack(
             anchor="w", pady=(15, 5)
         )
-        for field_name, label, kind in _HOTKEY_FIELDS:
+        for field_name, label in FIELD_LABELS.items():
+            kind = _HOTKEY_KINDS[field_name]
             row = ctk.CTkFrame(scroll, fg_color="transparent")
             row.pack(fill="x", padx=15, pady=2)
             ctk.CTkLabel(row, text=label, width=150, anchor="w").pack(side="left")
@@ -302,14 +307,18 @@ class SettingsWindow(ctk.CTkToplevel):
         root = self.master
         self._hotkeys.begin_capture(
             kind, lambda result: safe_after(root, 0, self._on_captured, field_name, result))
-        self.after(_CAPTURE_FOCUS_POLL_MS, self._watch_focus)
+        if not self._watching_focus:
+            self._watching_focus = True
+            self.after(_CAPTURE_FOCUS_POLL_MS, self._watch_focus)
 
     def _watch_focus(self) -> None:
         """End the capture if the user switched to another app, so keys typed
-        there don't become a binding."""
+        there don't become a binding. One poll runs while any capture does."""
         if self._capturing is None or not self.winfo_exists():
+            self._watching_focus = False
             return
         if not is_foreground(self):
+            self._watching_focus = False
             self._hotkeys.cancel_capture()
             return
         self.after(_CAPTURE_FOCUS_POLL_MS, self._watch_focus)
@@ -335,9 +344,9 @@ class SettingsWindow(ctk.CTkToplevel):
             text=display_binding(getattr(self._bindings, field_name)))
 
     def _set_hint(self, text: str, error: bool = False) -> None:
-        self._hotkey_hint.configure(text=text, text_color="#d9534f" if error else "gray")
+        self._hotkey_hint.configure(text=text, text_color=_HOTKEY_ERROR_COLOR if error else "gray")
 
-    def _on_destroy(self, event) -> None:
+    def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self and self._hotkeys is not None and self._capturing:
             self._capturing = None
             self._hotkeys.cancel_capture()
