@@ -1998,7 +1998,7 @@ check(TranscriptionEngine().beam_size == DEFAULT_BEAM_SIZE, "engine default beam
 
 print("== Single instance (named mutex + show-window signal) ==")
 import os as _os
-from hearsay.utils.single_instance import SingleInstance, instance_name
+from hearsay.utils.single_instance import SingleInstance
 
 _si_name = f"HearsayTest-{_os.getpid()}-{time.monotonic_ns()}"
 _first = SingleInstance(_si_name)
@@ -2019,8 +2019,39 @@ _first.release()
 _third = SingleInstance(_si_name)
 check(_third.acquire(), "lock is free again once the first instance releases it")
 _third.release()
-check(instance_name(frozen=True) != instance_name(frozen=False),
-      "installed app and a from-source run use different locks")
+# One Hearsay at a time, whatever the build: an installed copy and a run from
+# source are refused alike. A test-only name stands in for the real one,
+# which a running Hearsay may hold.
+import hearsay.utils.single_instance as _si_mod
+_real_instance_name = _si_mod.INSTANCE_NAME
+_si_mod.INSTANCE_NAME = f"HearsayTestBuilds-{_os.getpid()}-{time.monotonic_ns()}"
+_had_frozen = hasattr(sys, "frozen")
+try:
+    sys.frozen = True
+    _installed = SingleInstance()
+    check(_installed.acquire(), "the installed app takes the lock")
+    del sys.frozen
+    _from_source = SingleInstance()
+    check(not _from_source.acquire(), "a run from source is refused while the installed app runs")
+    _from_source.release()
+    _installed.release()
+    sys.frozen = True
+    _installed_again = SingleInstance()
+    del sys.frozen
+    _from_source2 = SingleInstance()
+    check(_from_source2.acquire(), "a run from source takes the lock when nothing else runs")
+    check(not _installed_again.acquire(), "the installed app is refused while a run from source runs")
+    _installed_again.release()
+    _from_source2.release()
+finally:
+    if _had_frozen:
+        sys.frozen = True
+    elif hasattr(sys, "frozen"):
+        del sys.frozen
+    _si_mod.INSTANCE_NAME = _real_instance_name
+_iss = (Path(__file__).resolve().parent.parent / "installer.iss").read_text(encoding="utf-8")
+check(f"AppMutex={_si_mod.INSTANCE_NAME}" in _iss,
+      "installer.iss AppMutex names the instance lock, so Setup asks to close any running Hearsay")
 
 print()
 if FAILURES:

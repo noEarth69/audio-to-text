@@ -1,4 +1,5 @@
-"""Keep Hearsay to one running copy per Windows session.
+"""Keep Hearsay to one running copy per Windows session, whatever the build:
+the installed app and a run from source share one lock.
 
 A named mutex marks the running copy. A second launch finds the mutex taken,
 sets a named event to ask the running copy to show its window, and exits.
@@ -9,7 +10,6 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import sys
 import threading
 from ctypes import wintypes
 from typing import Callable
@@ -36,22 +36,11 @@ _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 _kernel32.CloseHandle.restype = wintypes.BOOL
 
 
-def instance_name(frozen: bool | None = None) -> str:
-    """Lock name: the installed app and a from-source run use different ones.
-
-    A run from source is a developer test instance; it must be able to start
-    while the installed app is recording a real meeting.
-    """
-    if frozen is None:
-        frozen = bool(getattr(sys, "frozen", False))
-    return INSTANCE_NAME if frozen else INSTANCE_NAME + "-dev"
-
-
 class SingleInstance:
     """Named-mutex lock plus a "show your window" signal."""
 
     def __init__(self, name: str | None = None) -> None:
-        self._name = name or instance_name()
+        self._name = name or INSTANCE_NAME
         self._mutex: int | None = None
         self._event: int | None = None
         self._stop = threading.Event()
