@@ -242,6 +242,59 @@ class _SilenceMonitor:
         return False
 
 
+class _Loopback:
+    """The session's system-audio (WASAPI loopback) stream, reopenable on a
+    new output device mid-session. Recorder thread only.
+
+    Each open uses a fresh PyAudio instance: PortAudio enumerates devices
+    only on its first initialisation, so a headset plugged in mid-session is
+    invisible until every instance has been terminated.
+    """
+
+    def __init__(self, recorder: AudioRecorder, feed: _SourceFeed) -> None:
+        self._recorder = recorder
+        self._feed = feed
+        self._pa: Any = None
+        self._stream: Any = None
+
+    def open(self) -> None:
+        import pyaudiowpatch as pyaudio
+
+        rec = self._recorder
+        rec._resolve_loopback_device()
+        self._pa = pyaudio.PyAudio()
+        self._stream = rec._open_loopback_stream(self._pa, self._feed)
+
+    def reopen(self) -> None:
+        """Close, re-resolve the device (the configured one, else the current
+        default output) and open again. On failure the stream stays closed
+        (is_active() False), which the capture loop treats as a dead source."""
+        self.close()
+        self._recorder.loopback_device_index = None  # resolve afresh
+        try:
+            self.open()
+            log.info("System-audio capture reopened on device %s",
+                     self._recorder.loopback_device_index)
+        except Exception:
+            if not self._recorder.stopped():
+                log.error("Could not reopen system-audio capture", exc_info=True)
+            self.close()
+
+    def is_active(self) -> bool:
+        return self._stream is not None and AudioRecorder._stream_active(self._stream)
+
+    def close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            AudioRecorder._close_stream(stream)
+        pa, self._pa = self._pa, None
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                log.debug("PyAudio terminate failed", exc_info=True)
+
+
 class AudioRecorder(StoppableThread):
     """Record audio and hand per-source Utterances to a sink.
 
@@ -306,6 +359,8 @@ class AudioRecorder(StoppableThread):
         self.on_no_audio = on_no_audio
         self.speech_prob_factory = speech_prob_factory
         self._ptt = _PttInbox()
+        # Set by reopen_loopback(); the capture loop reopens loopback on it.
+        self._loopback_reopen = threading.Event()
 
     # ── Push-to-talk (any thread; quick, never blocks) ─────────────
 
@@ -325,6 +380,13 @@ class AudioRecorder(StoppableThread):
         session as a dictated Local utterance at its wall-clock position."""
         if not self._ptt.put(_PttEvent(ended_at, starts=False, dictation=dictation)) and dictation:
             log.warning("Recording already stopped; dictation not added to the transcript")
+
+    def reopen_loopback(self) -> None:
+        """The default output device changed: reopen system-audio capture on
+        it (any thread; done on the recorder thread within ~50 ms). Only a
+        recorder following the default device (no configured loopback name)
+        moves; no-op for a Mic-only session."""
+        self._loopback_reopen.set()
 
     def run(self) -> None:
         log.info("AudioRecorder started (source=%s)", self.source)
@@ -350,19 +412,13 @@ class AudioRecorder(StoppableThread):
 
     def _record_loopback(self) -> None:
         """Record system audio via WASAPI loopback (callback mode)."""
-        import pyaudiowpatch as pyaudio
-
-        p = pyaudio.PyAudio()
+        feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
+        loopback = _Loopback(self, feed)
         try:
-            self._resolve_loopback_device()
-            feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
-            stream = self._open_loopback_stream(p, feed)
-            try:
-                self._capture([feed], [lambda: self._stream_active(stream)])
-            finally:
-                self._close_stream(stream)
+            loopback.open()
+            self._capture([feed], [loopback.is_active], on_reopen_loopback=loopback.reopen)
         finally:
-            p.terminate()
+            loopback.close()
 
     def _record_mic(self) -> None:
         """Record the microphone by subscribing to the app's MicService."""
@@ -400,20 +456,18 @@ class AudioRecorder(StoppableThread):
         fails, recording continues with the other rather than losing the
         session.
         """
-        import pyaudiowpatch as pyaudio
-
-        p = pyaudio.PyAudio()
         mic_token: int | None = None
+        lb_feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
+        loopback = _Loopback(self, lb_feed)
         try:
             feeds: list[_SourceFeed] = []
             alive: list[Callable[[], bool]] = []
-            stream = None
+            reopen_loopback: Callable[[], None] | None = None
             try:
-                self._resolve_loopback_device()
-                lb_feed = _SourceFeed(AUDIO_SOURCE_SYSTEM)
-                stream = self._open_loopback_stream(p, lb_feed)
+                loopback.open()
                 feeds.append(lb_feed)
-                alive.append(lambda: self._stream_active(stream))
+                alive.append(loopback.is_active)
+                reopen_loopback = loopback.reopen
             except Exception:
                 if self.stopped():
                     return
@@ -440,15 +494,11 @@ class AudioRecorder(StoppableThread):
             if not feeds:
                 raise RuntimeError("Neither system audio nor microphone could be opened")
 
-            try:
-                self._capture(feeds, alive)
-            finally:
-                if stream is not None:
-                    self._close_stream(stream)
+            self._capture(feeds, alive, on_reopen_loopback=reopen_loopback)
         finally:
+            loopback.close()
             if mic_token is not None:
                 self.mic_service.unsubscribe(mic_token)
-            p.terminate()
 
     # ── Stream helpers ─────────────────────────────────────────────
 
@@ -544,12 +594,14 @@ class AudioRecorder(StoppableThread):
         self,
         feeds: list[_SourceFeed],
         alive_checks: list[Callable[[], bool]],
+        on_reopen_loopback: Callable[[], None] | None = None,
     ) -> None:
         """Run every source's captured audio through its segmenter until stopped.
 
         feeds are ordered system-first. alive_checks[i] reports whether
         feeds[i]'s source is still capturing; when every source has gone dead
-        the session fails (-> on_fatal).
+        the session fails (-> on_fatal). on_reopen_loopback runs here when
+        reopen_loopback() was requested (the segmenter just sees a short gap).
         """
         session_start = time.monotonic()
         make_prob = self.speech_prob_factory
@@ -634,11 +686,27 @@ class AudioRecorder(StoppableThread):
                 apply_ptt(now)
                 release()
 
+                if self._loopback_reopen.is_set():
+                    self._loopback_reopen.clear()
+                    if on_reopen_loopback is not None:
+                        on_reopen_loopback()
+
                 for i, is_alive in enumerate(alive_checks):
-                    if i not in dead_warned and not self._check_alive(is_alive):
-                        dead_warned.add(i)
-                        log.warning("Capture stream %d (%s) is no longer active",
-                                    i, feeds[i].source if i < len(feeds) else "?")
+                    if self._check_alive(is_alive):
+                        dead_warned.discard(i)  # e.g. loopback reopened on a new output
+                        continue
+                    if i in dead_warned:
+                        continue
+                    if feeds[i].source == AUDIO_SOURCE_SYSTEM and on_reopen_loopback is not None:
+                        # Its output device went away (headset unplugged): follow
+                        # the new default instead of failing the session.
+                        log.warning("System-audio stream stopped; reopening it")
+                        on_reopen_loopback()
+                        if self._check_alive(is_alive):
+                            continue
+                    dead_warned.add(i)
+                    log.warning("Capture stream %d (%s) is no longer active",
+                                i, feeds[i].source if i < len(feeds) else "?")
                 if alive_checks and len(dead_warned) == len(alive_checks) and not self.stopped():
                     raise RuntimeError("All capture streams stopped unexpectedly")
 

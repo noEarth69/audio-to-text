@@ -10,6 +10,14 @@ import time
 
 import customtkinter as ctk
 
+from hearsay.audio.endpoints import (
+    AudioRoute,
+    EndpointWatcher,
+    OutputEndpoint,
+    describe,
+    plan_route,
+    register_device_changes,
+)
 from hearsay.audio.mic_service import MicService
 from hearsay.audio.recorder import AudioRecorder
 from hearsay.config import ConfigManager
@@ -62,6 +70,12 @@ class HearsayApp:
     def __init__(self) -> None:
         self._config_manager = ConfigManager()
         self._config = self._config_manager.config
+
+        # Output endpoint (headset/speakers) and the capture route it implies;
+        # None until detected when the services start.
+        self._endpoint_watcher: EndpointWatcher | None = None
+        self._endpoint = OutputEndpoint()
+        self._route: AudioRoute | None = None
 
         # App-lifetime services (started in run() / after the setup wizard)
         self._mic_service = self._make_mic_service()
@@ -157,9 +171,15 @@ class HearsayApp:
             beam_size=self._config.beam_size,
         )
 
+    def _mic_name(self) -> str:
+        """The mic to use: the headset's own mic on a headset, else the configured one."""
+        if self._route is not None:
+            return self._route.mic_name
+        return self._config.mic_device_name
+
     def _make_mic_service(self) -> MicService:
         return MicService(
-            self._config.mic_device_name,
+            self._mic_name(),
             release_when_idle=self._config.release_mic_when_idle,
         )
 
@@ -167,6 +187,10 @@ class HearsayApp:
         """Start the mic service and load the model (once, for the app's lifetime)."""
         if self._worker is not None:
             return
+        # Detect headset/speakers first, so the mic opens on the right device.
+        self._start_endpoint_watcher()
+        if self._mic_service.device_name != self._mic_name():
+            self._mic_service = self._make_mic_service()  # not started yet
         self._mic_service.start()
         self._engine_key = _engine_key(self._config)
         self._worker = TranscriptionWorker(
@@ -179,6 +203,71 @@ class HearsayApp:
         self._set_status("Loading model...")
         if self._window:
             self._window.set_busy(False)
+
+    # ── Output endpoint: headset or speakers ───────────────────────
+
+    def _start_endpoint_watcher(self) -> None:
+        """Detect the output now (blocks briefly), then follow device changes."""
+        self._endpoint_watcher = EndpointWatcher(
+            on_change=lambda ep: safe_after(self._root, 0, self._on_output_changed, ep),
+            register=register_device_changes,
+        )
+        self._endpoint = self._endpoint_watcher.start()
+        self._route = plan_route(self._endpoint, self._config.mic_device_name)
+        log.info("Output: %s -> mic %r, echo guard %s", describe(self._endpoint),
+                 self._route.mic_name or "default", "on" if self._route.echo_guard else "off")
+        self._refresh_info()
+        # Give the tray icon a moment to appear before a notification.
+        safe_after(self._root, 3000, self._maybe_bluetooth_tip)
+
+    def _on_output_changed(self, endpoint: OutputEndpoint) -> None:
+        """Main thread: the default output changed (headset plugged/unplugged).
+
+        The mic hot-swaps (about a 1 s gap; subscribers stay attached), the
+        echo guard follows, and a running session's loopback moves to the new
+        default output. The session keeps recording throughout.
+        """
+        if self._quitting:
+            return
+        self._endpoint = endpoint
+        self._route = route = plan_route(endpoint, self._config.mic_device_name)
+        log.info("Output changed: %s -> mic %r, echo guard %s", describe(endpoint),
+                 route.mic_name or "default", "on" if route.echo_guard else "off")
+        # Always reopen (with a fresh device list): even an unchanged name
+        # ("" = default) may now resolve to a different device.
+        self._mic_service.reopen(route.mic_name, refresh_devices=True)
+        if self._session is not None:
+            self._session.set_echo_guard(route.echo_guard)
+        if self._recorder is not None and not self._config.loopback_device_name:
+            self._recorder.reopen_loopback()
+        self._refresh_info()
+
+        what = "headset" if endpoint.is_headset else "speakers"
+        mic = route.mic_name or "system default mic"
+        notice = f"Switched to {what} ({endpoint.name or 'default output'}) — using {mic}"
+        if self._recording:
+            self._set_status(f"Recording... {notice}")
+            if self._tray:
+                self._tray.notify(notice)
+        elif self._worker is not None and self._worker.loaded:
+            self._set_status(f"Ready — {notice}")
+        self._maybe_bluetooth_tip()
+
+    def _maybe_bluetooth_tip(self) -> None:
+        """Once ever: explain why a Bluetooth headset mic sounds worse."""
+        endpoint = self._endpoint
+        if not (endpoint.is_headset and endpoint.bluetooth) or self._config.bluetooth_tip_shown:
+            return
+        log.info("Bluetooth headset in use (%s): its mic runs in hands-free mode, "
+                 "which lowers audio quality and transcription accuracy", endpoint.name)
+        if self._tray:
+            self._tray.notify(
+                "Bluetooth headset detected. While its microphone is in use, Windows "
+                "switches it to hands-free mode, which lowers audio quality — "
+                "transcription may be less accurate than with a wired headset."
+            )
+        self._config.bluetooth_tip_shown = True
+        self._config_manager.save()
 
     # ── Push-to-talk dictation ─────────────────────────────────────
 
@@ -292,9 +381,12 @@ class HearsayApp:
         if self._config.release_mic_when_idle != self._mic_service.release_when_idle:
             log.info("Release-mic-when-idle set to %s", self._config.release_mic_when_idle)
             self._mic_service.set_release_when_idle(self._config.release_mic_when_idle)
-        if self._config.mic_device_name != self._mic_service.device_name:
+        if self._route is not None:
+            self._route = plan_route(self._endpoint, self._config.mic_device_name)
+            self._refresh_info()
+        if self._mic_name() != self._mic_service.device_name:
             log.info("Microphone setting changed; reopening mic")
-            self._mic_service.reopen(self._config.mic_device_name)
+            self._mic_service.reopen(self._mic_name())
         if self._hotkeys is not None:
             self._hotkeys.set_bindings(self._config_manager.bindings())
         if self._window:
@@ -305,8 +397,9 @@ class HearsayApp:
             self._window.set_info(
                 model=self._config.model_name,
                 device=f"{self._config.device.upper()} ({self._config.compute_type})",
-                mic=f"Mic: {self._config.mic_device_name or 'system default'}",
+                mic=f"Mic: {self._mic_name() or 'system default'}",
             )
+            self._window.set_badge(self._route.badge if self._route else "")
 
     # ── Wizard / settings ──────────────────────────────────────────
 
@@ -373,7 +466,10 @@ class HearsayApp:
         # Fresh result queue + worker session per session, so a previous
         # session's late output can never bleed into this one.
         self._transcript_queue = queue.Queue()
-        self._session = self._worker.open_session(self._transcript_queue)
+        self._session = self._worker.open_session(
+            self._transcript_queue,
+            echo_guard=self._route.echo_guard if self._route else True,
+        )
         self._writer = MarkdownWriter(self._config.output_dir)
         session = self._session
 
@@ -660,6 +756,8 @@ class HearsayApp:
         log.info("Shutting down %s", APP_NAME)
         if self._hotkey_listener is not None:
             self._hotkey_listener.stop()
+        if self._endpoint_watcher is not None:
+            self._endpoint_watcher.stop()
         if self._window:
             self._window.hide()
         self._stop_recording()  # no-op when idle; queues the session's teardown

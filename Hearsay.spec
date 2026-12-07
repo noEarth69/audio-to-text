@@ -4,7 +4,8 @@ from PyInstaller.utils.hooks import collect_all
 datas = [('src\\assets', 'assets')]
 binaries = []
 hiddenimports = ['faster_whisper', 'ctranslate2', 'pyaudiowpatch', 'sounddevice', 'customtkinter', 'pystray',
-                 'pynput.keyboard._win32', 'pynput.mouse._win32']
+                 'pynput.keyboard._win32', 'pynput.mouse._win32',
+                 'pycaw', 'pycaw.pycaw', 'pycaw.callbacks', 'comtypes']
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('faster_whisper')

@@ -104,8 +104,9 @@ class TranscriptionWorker(StoppableThread):
         """Swap in *engine* (top priority): unload the old one, load the new one."""
         self.submit(_ReloadJob(self, engine))
 
-    def open_session(self, result_queue: queue.Queue) -> WorkerSession:
-        return WorkerSession(self, result_queue)
+    def open_session(self, result_queue: queue.Queue, echo_guard: bool = True) -> WorkerSession:
+        """A new session; *echo_guard* is off on a headset (see WorkerSession)."""
+        return WorkerSession(self, result_queue, echo_guard=echo_guard)
 
     # -- thread body --------------------------------------------------------
 
@@ -212,9 +213,14 @@ class WorkerSession:
     _ECHO_MATCH_RATIO = 0.8  # fraction of mic words matching system text => echo
     _SYSTEM_HISTORY_S = 60.0  # how far back system text is kept for the echo guard
 
-    def __init__(self, worker: TranscriptionWorker, result_queue: queue.Queue) -> None:
+    def __init__(
+        self, worker: TranscriptionWorker, result_queue: queue.Queue, echo_guard: bool = True,
+    ) -> None:
         self._worker = worker
         self._result_queue = result_queue
+        # Off on a headset: no speaker audio reaches the mic, so a mic
+        # utterance that repeats remote words is the user's own speech.
+        self._echo_guard = echo_guard
         # Transcribed system utterances: (wall_start, wall_end, normalized words)
         self._system_history: list[tuple[float, float, list[str]]] = []
         self._cond = threading.Condition()
@@ -227,6 +233,13 @@ class WorkerSession:
         self._latest_partial: dict[str, tuple[Utterance, int]] = {}
         self._finals_by_source: dict[str, int] = {}
         self._partial_shown: set[str] = set()
+
+    def set_echo_guard(self, enabled: bool) -> None:
+        """Turn the echo guard on (speakers) or off (headset). Applies to
+        utterances submitted from now on — ones already queued were captured
+        on the previous output and keep its setting."""
+        with self._cond:
+            self._echo_guard = enabled
 
     def submit_utterance(self, utterance: Utterance) -> None:
         """Queue one utterance for transcription. Safe from any thread.
@@ -252,7 +265,7 @@ class WorkerSession:
             else:
                 self._finals_by_source[source] = self._finals_by_source.get(source, 0) + 1
                 self._pending += 1
-                job = _UtteranceJob(self, utterance, self._submitted)
+                job = _UtteranceJob(self, utterance, self._submitted, self._echo_guard)
                 self._submitted += 1
         self._worker.submit(job)
 
@@ -319,7 +332,9 @@ class WorkerSession:
                 chunk_index=-1, is_partial=True, source=source,
             ))
 
-    def _process_utterance(self, engine: Any, utterance: Utterance, index: int) -> None:
+    def _process_utterance(
+        self, engine: Any, utterance: Utterance, index: int, echo_guard: bool = True,
+    ) -> None:
         """Transcribe one utterance and enqueue a source-tagged result."""
         if utterance.dictation is not None:
             self._place_dictation(utterance, index)
@@ -335,7 +350,7 @@ class WorkerSession:
 
             if source == AUDIO_SOURCE_SYSTEM and segments:
                 self._remember_system(utterance, result.text)
-            elif source == AUDIO_SOURCE_MIC and segments:
+            elif source == AUDIO_SOURCE_MIC and segments and echo_guard:
                 system_words = self._overlapping_system_words(utterance)
                 if system_words:
                     segments = [
@@ -453,14 +468,18 @@ class _UtteranceJob:
 
     priority = PRIORITY_FINAL
 
-    def __init__(self, session: WorkerSession, utterance: Utterance, index: int) -> None:
+    def __init__(
+        self, session: WorkerSession, utterance: Utterance, index: int, echo_guard: bool,
+    ) -> None:
         self._session = session
         self._utterance = utterance
         self._index = index
+        self._echo_guard = echo_guard
 
     def run(self, engine: Any) -> None:
         try:
-            self._session._process_utterance(engine, self._utterance, self._index)
+            self._session._process_utterance(
+                engine, self._utterance, self._index, self._echo_guard)
         finally:
             self._session._job_done()
 

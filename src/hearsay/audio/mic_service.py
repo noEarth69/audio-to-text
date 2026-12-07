@@ -199,10 +199,13 @@ class MicService:
         """Open the stream if it isn't running. Resolves to True when open."""
         return self._submit(self._open_if_needed)
 
-    def reopen(self, device_name: str | None = None) -> Future:
+    def reopen(self, device_name: str | None = None, refresh_devices: bool = False) -> Future:
         """Swap to *device_name* (or re-open the current one).
 
         Subscribers stay attached and resume receiving from the new stream.
+        With *refresh_devices*, PortAudio re-enumerates first — needed after a
+        device was plugged in or removed, or the name would resolve against
+        the stale list (silently falling back to the default mic).
         Resolves to True when the new stream is open.
         """
         def swap() -> bool:
@@ -210,10 +213,14 @@ class MicService:
                 self._device_name = device_name
             if self._idle_closed():
                 self._close_stream()
+                if refresh_devices:
+                    self._reinitialize_sounddevice(self._sd_module())
                 return True  # nothing to reopen; the next acquire() opens it
             self._swapping = True
             try:
                 self._close_stream()
+                if refresh_devices:
+                    self._reinitialize_sounddevice(self._sd_module())
                 return self._open_with_retry()
             finally:
                 self._swapping = False

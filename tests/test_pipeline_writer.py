@@ -8,7 +8,9 @@ hardware, no Whisper model, no ONNX runtime, finishes in seconds:
 Covers: the UtteranceSegmenter state machine (end-of-utterance silence,
 pre/post padding, 15 s force-cut at the quietest frame, blips, stream
 stalls), worker sessions (per-utterance transcription, result routing,
-close/drain, priorities, load failure, reload), the time-overlap echo guard,
+close/drain, priorities, load failure, reload), the time-overlap echo guard
+(and its headset-mode off switch), headset/speakers classification and route
+planning, the EndpointWatcher (debounce, change filtering, failure fallback),
 push-to-talk (key state machine, capture with pre-roll, top-priority
 dictation jobs, paste format and clipboard restore), dictation during a
 session (segmenter gate, recorder gating + dictation placement, worker uses
@@ -460,6 +462,36 @@ res_e = run_utterances(eng_e, [
 starts_e = [r.window_start for r in res_e]
 check(starts_e == [300.0, 303.5, 300.5],
       f"echo within ±1 s dropped; later repeat and short reply kept ({starts_e})")
+
+print("== Echo guard: off in headset mode, toggled live ==")
+eng_h = FakeEngine()
+worker_h = TranscriptionWorker(eng_h)
+worker_h.start()
+q_h = queue.Queue()
+sess_h = worker_h.open_session(q_h, echo_guard=False)  # session started on a headset
+sess_h.submit_utterance(utt(eng_h, AUDIO_SOURCE_SYSTEM, 400.0, 3.0, line))
+sess_h.submit_utterance(utt(eng_h, AUDIO_SOURCE_MIC, 400.3, 3.0, line))  # overlapping, same words
+sess_h.close(timeout=10)
+res_h = drain(q_h)
+check([r.source for r in res_h] == [AUDIO_SOURCE_SYSTEM, AUDIO_SOURCE_MIC],
+      f"headset: overlapping similar mic text kept ({[r.source for r in res_h]})")
+
+q_h2 = queue.Queue()
+sess_h2 = worker_h.open_session(q_h2, echo_guard=False)
+sess_h2.set_echo_guard(True)  # headset unplugged mid-session -> speakers
+sess_h2.submit_utterance(utt(eng_h, AUDIO_SOURCE_SYSTEM, 500.0, 3.0, line))
+sess_h2.submit_utterance(utt(eng_h, AUDIO_SOURCE_MIC, 500.3, 3.0, line))
+sess_h2.set_echo_guard(False)  # headset plugged back in
+sess_h2.submit_utterance(utt(eng_h, AUDIO_SOURCE_SYSTEM, 510.0, 3.0, line))
+sess_h2.submit_utterance(utt(eng_h, AUDIO_SOURCE_MIC, 510.3, 3.0, line))
+sess_h2.close(timeout=10)
+res_h2 = [(r.source, r.window_start) for r in drain(q_h2)]
+# The setting in force when an utterance is submitted applies to it (its
+# audio was captured on that output), even if it changes before the job runs.
+check(res_h2 == [(AUDIO_SOURCE_SYSTEM, 500.0), (AUDIO_SOURCE_SYSTEM, 510.0), (AUDIO_SOURCE_MIC, 510.3)],
+      f"toggling mid-session: echo dropped on speakers, kept on headset ({res_h2})")
+worker_h.stop()
+worker_h.join(timeout=5)
 
 print("== Worker: a dictated utterance uses the push-to-talk text ==")
 
@@ -1723,6 +1755,114 @@ check(
     match_device_by_name("Microphone (HD Pro Webcam C920) 2- ", _devs) is not None,
     "tolerant match survives library-to-library name drift",
 )
+
+print("== Endpoints: headset vs speakers classification ==")
+from hearsay.audio.endpoints import (
+    HEADSET,
+    SPEAKERS,
+    OutputEndpoint,
+    classify_output,
+    plan_route,
+)
+
+# Windows EndpointFormFactor values: Speakers=1, Headphones=3, Headset=5, HDMI display=9
+check(classify_output(5, "USB") == (HEADSET, False), "a USB headset is a headset, not Bluetooth")
+check(classify_output(3, "HDAUDIO") == (HEADSET, False), "wired headphones count as a headset")
+check(classify_output(5, "BTHHFENUM") == (HEADSET, True), "a hands-free Bluetooth headset is Bluetooth")
+check(classify_output(3, "BTHENUM") == (HEADSET, True), "Bluetooth headphones are Bluetooth")
+check(classify_output(1, "INTELAUDIO") == (SPEAKERS, False), "laptop speakers are speakers")
+check(classify_output(9, "HDAUDIO") == (SPEAKERS, False), "a monitor's HDMI audio counts as speakers")
+check(classify_output(1, "BTHENUM") == (SPEAKERS, False),
+      "a Bluetooth speaker is speakers (Bluetooth only matters for a headset mic)")
+check(classify_output(None, None) == (SPEAKERS, False), "unknown form factor falls back to speakers")
+
+print("== Endpoints: route planning (mic, echo guard, badge) ==")
+_jabra = OutputEndpoint(kind=HEADSET, name="Headset Earphone (Jabra)",
+                        mic_name="Headset Microphone (Jabra)")
+_r = plan_route(_jabra, configured_mic="Microphone Array (Realtek)")
+check(_r.mic_name == "Headset Microphone (Jabra)", "headset: its own mic overrides the configured mic")
+check(_r.echo_guard is False, "headset: echo guard off")
+check("🎧" in _r.badge, "headset badge")
+_r = plan_route(OutputEndpoint(kind=HEADSET, name="Headphones"), configured_mic="Microphone Array")
+check(_r.mic_name == "Microphone Array" and _r.echo_guard is False,
+      "headphones without a mic: configured mic, echo guard still off (no speaker bleed)")
+_r = plan_route(OutputEndpoint(kind=SPEAKERS, name="Speakers"), configured_mic="Microphone Array")
+check(_r.mic_name == "Microphone Array" and _r.echo_guard is True and "🔊" in _r.badge,
+      "speakers: configured mic, echo guard on, speakers badge")
+_r = plan_route(OutputEndpoint(), configured_mic="")
+check(_r.mic_name == "" and _r.echo_guard is True,
+      "detection fallback (default endpoint) behaves as speakers with the default mic")
+
+print("== EndpointWatcher: initial detection, debounced changes, failure fallback ==")
+from hearsay.audio.endpoints import EndpointWatcher
+
+_speakers = OutputEndpoint(kind=SPEAKERS, name="Speakers", endpoint_id="spk")
+_headset = OutputEndpoint(kind=HEADSET, name="Jabra", mic_name="Jabra Mic", endpoint_id="jab")
+_detections = [_headset]
+_detect_calls = []
+
+
+def _fake_detect():
+    _detect_calls.append(1)
+    current = _detections[-1]
+    if isinstance(current, Exception):
+        raise current
+    return current
+
+
+_changes = []
+_changed = threading.Event()
+
+
+def _on_change(ep):
+    _changes.append(ep)
+    _changed.set()
+
+
+_watcher = EndpointWatcher(_fake_detect, _on_change, debounce_s=0.05, register=None)
+check(_watcher.start() == _headset, "start() returns the initial detection")
+check(_changes == [], "the initial detection is returned, not reported as a change")
+
+_detections.append(_speakers)
+for _ in range(5):  # Windows fires one notification per role: a burst
+    _watcher.notify()
+check(_changed.wait(2.0) and _changes == [_speakers], f"a change is reported once ({_changes})")
+time.sleep(0.2)
+check(len(_detect_calls) == 2, f"a burst of notifications re-detects once ({len(_detect_calls)})")
+
+_changed.clear()
+_watcher.notify()  # e.g. a communications-role change: same output
+time.sleep(0.2)
+check(_changes == [_speakers], "a notification without a real change is not reported")
+
+_detections.append(RuntimeError("COM exploded"))
+_watcher.notify()
+time.sleep(0.2)
+check(_changes == [_speakers], "failed detection on an already-speakers output reports nothing")
+_detections.append(_headset)
+_watcher.notify()
+check(_changed.wait(2.0) and _changes[-1] == _headset, "watcher survives a failed detection")
+_changed.clear()
+_detections.append(RuntimeError("COM exploded again"))
+_watcher.notify()
+check(_changed.wait(2.0) and _changes[-1] == OutputEndpoint(),
+      "failed detection while on a headset falls back to speakers behaviour")
+_watcher.stop()
+check(not _watcher.is_alive(), "stop() ends the watcher thread")
+
+_bad = EndpointWatcher(lambda: (_ for _ in ()).throw(OSError("no COM")), _on_change,
+                       debounce_s=0.05, register=None)
+check(_bad.start() == OutputEndpoint(), "initial detection failure -> speakers fallback, no crash")
+_bad.stop()
+
+
+def _broken_register(notify):
+    raise OSError("RegisterEndpointNotificationCallback failed")
+
+
+_nolisten = EndpointWatcher(lambda: _headset, _on_change, debounce_s=0.05, register=_broken_register)
+check(_nolisten.start() == _headset, "a failed notification registration still detects at startup")
+_nolisten.stop()
 
 print("== Config: beam_size (backward-compatible load) ==")
 import json as _json

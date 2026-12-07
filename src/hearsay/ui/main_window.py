@@ -112,7 +112,7 @@ class MainWindow(ctk.CTkToplevel):
         )
         self._info_label.pack(side="left", fill="x", expand=True)
 
-        # Empty slot for a future headset/speakers badge (hidden while empty)
+        # Headset/speakers badge (hidden while empty)
         self._badge_label = ctk.CTkLabel(
             info,
             text="",

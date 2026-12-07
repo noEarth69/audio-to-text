@@ -35,6 +35,8 @@ class AppConfig:
     mic_device_name: str = ""
     # Keep the mic closed unless push-to-talk or a session is using it
     release_mic_when_idle: bool = False
+    # The one-time tip about Bluetooth headset (hands-free) mic quality was shown
+    bluetooth_tip_shown: bool = False
 
     # Transcription
     model_name: str = DEFAULT_CPU_MODEL

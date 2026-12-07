@@ -81,7 +81,17 @@ Uninstall silently:
 
 Closing the window hides it to the tray; recording continues. Start/Stop in the window and the tray control the same session, and the source can't be changed while recording.
 
-In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech. While someone is speaking, their words so far appear greyed at the end of their paragraph (updated about once a second) and turn into the final text when they pause. Greyed text is never saved to the transcript.
+In **Both** mode each source is transcribed separately and labeled (**Remote** for system audio, **Local** for your mic). Headphones give the cleanest separation; on speakers, Hearsay automatically filters the microphone's echo of remote speech (see [Headset or speakers](#headset-or-speakers)). While someone is speaking, their words so far appear greyed at the end of their paragraph (updated about once a second) and turn into the final text when they pause. Greyed text is never saved to the transcript.
+
+### Headset or speakers
+
+Hearsay checks whether Windows' default output is a headset (or headphones) or speakers, at startup and whenever the default output changes, and shows a 🎧 **Headset** or 🔊 **Speakers** badge next to the active mic in the main window.
+
+- **Headset:** Hearsay records from the headset's own microphone, overriding the mic chosen in Settings, and turns the echo filter off -- nothing from the speakers can reach your mic, so if you repeat words the remote side just said, they are kept.
+- **Speakers:** Hearsay records from the mic chosen in Settings (or the Windows default) and filters the mic's echo of remote speech.
+- **Plugging in or unplugging a headset mid-session:** the session keeps recording. The mic switches over (about a one-second gap), system-audio capture follows the new default output, the echo filter follows the new setup, and a tray notification and the window's status line say what changed. (If you chose a specific system-audio device in Settings, it stays on that device.)
+- **Bluetooth headsets** work the same way. The first time one is detected, Hearsay explains in a notification that Windows switches a Bluetooth headset to hands-free mode while its mic is in use, which lowers audio quality and transcription accuracy.
+- If detection isn't possible, Hearsay behaves as on speakers.
 
 ### Push-to-talk dictation
 
@@ -141,6 +151,7 @@ src/hearsay/
 │   └── paster.py            # Clipboard save / Ctrl+V / restore paste
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
+│   ├── endpoints.py         # Headset vs speakers detection, device-change watcher (pycaw)
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
 │   ├── recorder.py          # AudioRecorder thread (per session)
 │   ├── segmenter.py         # UtteranceSegmenter: Silero VAD, cuts speech at pauses
@@ -208,6 +219,7 @@ See [RELEASING.md](RELEASING.md) for instructions on creating GitHub releases wi
 - **customtkinter** -- Modern UI
 - **pystray + Pillow** -- System tray
 - **pynput** -- Global push-to-talk key and Ctrl+V
+- **pycaw + comtypes** -- Headset/speakers detection (Windows Core Audio)
 - **PyInstaller + Inno Setup** -- Build and install
 
 ## Contact
