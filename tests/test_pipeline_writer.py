@@ -1080,16 +1080,50 @@ try:
 finally:
     rec_mod.SILENCE_ALERT_S, rec_mod.SILENCE_REALERT_S = saved
 
-rec2 = rec_mod.AudioRecorder(
-    on_utterance=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
-    on_fatal=fatal.append, speech_prob_factory=lambda: energy_prob,
-)
-rec2.start()
-_wait_subscribed(mic5)
-sd_rec.streams[-1].active = False  # device vanished under the session
-rec2.join(timeout=5)
-check(not rec2.is_alive() and len(fatal) == 1, f"dead mic stream -> on_fatal ({fatal})")
-mic5.stop()
+print("== Recorder: a mic that dies mid-session (headset unplugged) is reopened ==")
+_saved_grace = rec_mod.DEAD_STREAM_GRACE_S
+rec_mod.DEAD_STREAM_GRACE_S = 0.5
+try:
+    sd_un = _FakeCallbackSD()
+    mic_un = _make_mic(sd_un, name="Headset Microphone")
+    emitted_un, fatal_un, lost_un = [], [], []
+    rec_un = rec_mod.AudioRecorder(
+        on_utterance=emitted_un.append, source=AUDIO_SOURCE_MIC, mic_service=mic_un,
+        on_fatal=fatal_un.append, on_source_lost=lost_un.append,
+        speech_prob_factory=lambda: energy_prob,
+    )
+    rec_un.start()
+    _wait_subscribed(mic_un)
+    reinit_before = sd_un.reinit_count
+    sd_un.streams[-1].active = False  # the headset was unplugged
+    check(_wait_for(lambda: len(sd_un.streams) == 2),
+          f"the recorder reopens the dead mic stream ({len(sd_un.streams)} streams)")
+    check(sd_un.reinit_count > reinit_before, "the reopen refreshes the device list first")
+    time.sleep(1.0)  # well past the grace period
+    check(rec_un.is_alive() and fatal_un == [] and lost_un == [],
+          f"a Mic-only session survives the unplug, no lost-source alarm ({fatal_un}, {lost_un})")
+    sd_un.streams[-1].feed(np.full(16000, 0.1))
+    sd_un.streams[-1].feed(np.zeros(16000))
+    check(_wait_for(lambda: len(emitted_un) == 1),
+          f"speech on the reopened mic is transcribed ({len(emitted_un)})")
+    rec_un.stop()
+    rec_un.join(timeout=5)
+    mic_un.stop()
+
+    rec2 = rec_mod.AudioRecorder(
+        on_utterance=emitted.append, source=AUDIO_SOURCE_MIC, mic_service=mic5,
+        on_fatal=fatal.append, speech_prob_factory=lambda: energy_prob,
+    )
+    rec2.start()
+    _wait_subscribed(mic5)
+    sd_rec._fail[0] = 10_000  # the device is gone for good: every reopen fails
+    sd_rec.streams[-1].active = False
+    rec2.join(timeout=5)
+    check(not rec2.is_alive() and len(fatal) == 1,
+          f"a mic that can't be reopened -> on_fatal after the grace period ({fatal})")
+    mic5.stop()
+finally:
+    rec_mod.DEAD_STREAM_GRACE_S = _saved_grace
 
 print("== Push-to-talk: PttStateMachine ==")
 
@@ -1792,6 +1826,28 @@ check(_r.mic_name == "Microphone Array" and _r.echo_guard is True and "🔊" in 
 _r = plan_route(OutputEndpoint(), configured_mic="")
 check(_r.mic_name == "" and _r.echo_guard is True,
       "detection fallback (default endpoint) behaves as speakers with the default mic")
+
+print("== Endpoints: a configured mic that isn't plugged in ==")
+_spk = OutputEndpoint(kind=SPEAKERS, name="Speakers (Realtek)",
+                      mics=("Microphone Array (Realtek)",), default_mic="Microphone Array (Realtek)")
+_r = plan_route(_spk, configured_mic="Headset Microphone (Jabra)")
+check(_r.mic_name == "" and _r.mic_label == "Microphone Array (Realtek)",
+      f"configured headset mic unplugged -> default mic, shown by its real name ({_r.mic_name!r}, {_r.mic_label!r})")
+_r = plan_route(_spk, configured_mic="Microphone Array")
+check(_r.mic_name == "Microphone Array" and _r.mic_label == "Microphone Array",
+      "a present configured mic is used (tolerant name match)")
+_r = plan_route(_spk, configured_mic="")
+check(_r.mic_name == "" and _r.mic_label == "Microphone Array (Realtek)",
+      "no configured mic: the default mic, shown by its real name")
+_r = plan_route(OutputEndpoint(kind=SPEAKERS, name="Speakers"), configured_mic="Headset Microphone (Jabra)")
+check(_r.mic_name == "Headset Microphone (Jabra)",
+      "mic list unknown (detection failed): trust the configured mic")
+_r = plan_route(OutputEndpoint(kind=SPEAKERS, mics=("Microphone Array",)), configured_mic="Gone Mic")
+check(_r.mic_name == "" and _r.mic_label == "system default",
+      "default mic name unknown: labelled 'system default'")
+_r = plan_route(OutputEndpoint(kind=HEADSET, name="Jabra", mic_name="Headset Microphone (Jabra)",
+                               mics=("Headset Microphone (Jabra)",)), configured_mic="Gone Mic")
+check(_r.mic_name == _r.mic_label == "Headset Microphone (Jabra)", "headset: its own mic, by name")
 
 print("== EndpointWatcher: initial detection, debounced changes, failure fallback ==")
 from hearsay.audio.endpoints import EndpointWatcher

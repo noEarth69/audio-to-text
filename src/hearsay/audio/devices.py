@@ -36,17 +36,26 @@ def match_device_by_name(
     resolve — exact, then prefix, then substring. Returns None for an empty
     name or no match, so callers fall back to the default device.
     """
+    matched = match_name(name, [dev.name for dev in devices])
+    if matched is None:
+        return None
+    return next(dev for dev in devices if dev.name == matched)
+
+
+def match_name(name: str, names: list[str] | tuple[str, ...]) -> str | None:
+    """The entry of *names* that best matches *name* (exact, then prefix,
+    then substring), or None for an empty name or no match."""
     if not name:
         return None
-    for dev in devices:
-        if dev.name == name:
-            return dev
-    for dev in devices:
-        if dev.name.startswith(name) or name.startswith(dev.name):
-            return dev
-    for dev in devices:
-        if name in dev.name or dev.name in name:
-            return dev
+    for other in names:
+        if other == name:
+            return other
+    for other in names:
+        if other.startswith(name) or name.startswith(other):
+            return other
+    for other in names:
+        if name in other or other in name:
+            return other
     return None
 
 

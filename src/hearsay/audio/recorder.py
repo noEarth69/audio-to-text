@@ -40,6 +40,12 @@ _OPEN_RETRY_DELAY_S = 2.0
 
 _FRAMES_PER_BUFFER = 512
 
+# A capture stream that stops (its device was unplugged) is reopened at once,
+# but only counted as lost — source-lost alarm, or a failed session when it
+# was the last source — after staying dead this long. Covers the gap until
+# the reopen (or the app's own device-change handling) brings it back.
+DEAD_STREAM_GRACE_S = 5.0
+
 # How often the recorder thread hands captured audio to the segmenters. Small,
 # so an utterance is emitted promptly once its trailing silence is reached and
 # stop() takes effect quickly.
@@ -680,6 +686,7 @@ class AudioRecorder(StoppableThread):
                 ))
 
         dead_warned: set[int] = set()
+        dead_since: dict[int, float] = {}  # first seen dead, still in its grace period
         silence = _SilenceMonitor(SILENCE_ALERT_S, SILENCE_REALERT_S)
         silence.start(session_start)
 
@@ -697,20 +704,28 @@ class AudioRecorder(StoppableThread):
                         on_reopen_loopback()
 
                 for i, is_alive in enumerate(alive_checks):
+                    source = feeds[i].source if i < len(feeds) else "?"
                     if self._check_alive(is_alive):
-                        dead_warned.discard(i)  # e.g. loopback reopened on a new output
+                        if i in dead_since or i in dead_warned:
+                            log.info("Capture stream %d (%s) is active again", i, source)
+                        dead_since.pop(i, None)
+                        dead_warned.discard(i)
                         continue
                     if i in dead_warned:
                         continue
-                    if feeds[i].source == AUDIO_SOURCE_SYSTEM and on_reopen_loopback is not None:
-                        # Its output device went away (headset unplugged): follow
-                        # the new default instead of failing the session.
-                        log.warning("System-audio stream stopped; reopening it")
-                        on_reopen_loopback()
+                    if i not in dead_since:
+                        # Its device went away (headset unplugged): reopen it on
+                        # the current device instead of failing the session.
+                        dead_since[i] = now
+                        log.warning("Capture stream %d (%s) stopped; reopening it", i, source)
+                        self._reopen_source(source, on_reopen_loopback)
                         if self._check_alive(is_alive):
+                            dead_since.pop(i, None)
                             continue
+                    if now - dead_since[i] < DEAD_STREAM_GRACE_S:
+                        continue
+                    del dead_since[i]
                     dead_warned.add(i)
-                    source = feeds[i].source if i < len(feeds) else "?"
                     log.warning("Capture stream %d (%s) is no longer active", i, source)
                     if (self.on_source_lost is not None and not self.stopped()
                             and len(dead_warned) < len(alive_checks)):
@@ -744,6 +759,20 @@ class AudioRecorder(StoppableThread):
             release(force=True)
             for later in order.drain():  # e.g. stopped while the key was held
                 self._forward(later)
+
+    def _reopen_source(
+        self, source: str, on_reopen_loopback: Callable[[], None] | None,
+    ) -> None:
+        """Start reopening a stopped source. Loopback reopens here (this
+        thread owns it); the mic is reopened by its MicService, in the
+        background, with a refreshed device list."""
+        try:
+            if source == AUDIO_SOURCE_SYSTEM and on_reopen_loopback is not None:
+                on_reopen_loopback()
+            elif source == AUDIO_SOURCE_MIC and self.mic_service is not None:
+                self.mic_service.reopen(refresh_devices=True)
+        except Exception:
+            log.error("Reopening the %s stream failed", source, exc_info=True)
 
     @staticmethod
     def _pump(

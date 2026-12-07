@@ -18,6 +18,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from hearsay.audio.devices import match_name
 from hearsay.utils.threading_utils import StoppableThread
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ class OutputEndpoint:
     mic_name: str = ""      # the headset's own capture endpoint ("" = none found)
     bluetooth: bool = False
     endpoint_id: str = ""   # render endpoint ID; identifies the device across detections
+    mics: tuple[str, ...] = ()  # active capture endpoints (empty = unknown)
+    default_mic: str = ""   # the default capture endpoint ("" = unknown)
 
     @property
     def is_headset(self) -> bool:
@@ -52,6 +55,7 @@ class AudioRoute:
     """How capture should be set up for an output endpoint."""
 
     mic_name: str      # the mic to open ("" = system default)
+    mic_label: str     # the mic as shown to the user (the default mic's real name)
     echo_guard: bool   # drop mic text that repeats overlapping system text
     badge: str         # main-window badge
 
@@ -66,14 +70,21 @@ def classify_output(form_factor: int | None, enumerator: str | None) -> tuple[st
 
 
 def plan_route(endpoint: OutputEndpoint, configured_mic: str) -> AudioRoute:
-    """The mic, echo-guard setting and badge for *endpoint*."""
+    """The mic, echo-guard setting and badge for *endpoint*.
+
+    A configured mic that isn't plugged in (e.g. the headset's mic, chosen in
+    Settings, after unplugging the headset) gives way to the default mic, so
+    the window names the mic actually recording. With no mic list (detection
+    failed) the configured mic is trusted.
+    """
     if endpoint.is_headset:
-        return AudioRoute(
-            mic_name=endpoint.mic_name or configured_mic,
-            echo_guard=False,
-            badge="🎧 Headset",
-        )
-    return AudioRoute(mic_name=configured_mic, echo_guard=True, badge="🔊 Speakers")
+        mic, echo_guard, badge = endpoint.mic_name or configured_mic, False, "🎧 Headset"
+    else:
+        mic, echo_guard, badge = configured_mic, True, "🔊 Speakers"
+    if mic and endpoint.mics and match_name(mic, endpoint.mics) is None:
+        mic = ""
+    label = mic or endpoint.default_mic or "system default"
+    return AudioRoute(mic_name=mic, mic_label=label, echo_guard=echo_guard, badge=badge)
 
 
 # ── Watcher ────────────────────────────────────────────────────────────────
@@ -294,16 +305,26 @@ def _endpoint_props(device: Any) -> dict[str, Any]:
     return props
 
 
-def _headset_mic(enumerator: Any, container: str | None) -> str:
+def _active_mics(enumerator: Any) -> list[dict[str, Any]]:
+    """Properties of every active capture endpoint that has a name."""
+    collection = enumerator.EnumAudioEndpoints(_E_CAPTURE, _DEVICE_STATE_ACTIVE)
+    mics = [_endpoint_props(collection.Item(i)) for i in range(collection.GetCount())]
+    return [props for props in mics if props["name"]]
+
+
+def _default_mic(enumerator: Any) -> str:
+    try:
+        device = enumerator.GetDefaultAudioEndpoint(_E_CAPTURE, _E_MULTIMEDIA)
+        return _endpoint_props(device)["name"] or ""
+    except Exception:
+        return ""  # no capture device at all
+
+
+def _headset_mic(mics: list[dict[str, Any]], container: str | None) -> str:
     """Friendly name of the active capture endpoint in the headset's container."""
     if not container:
         return ""
-    collection = enumerator.EnumAudioEndpoints(_E_CAPTURE, _DEVICE_STATE_ACTIVE)
-    matches: list[dict[str, Any]] = []
-    for i in range(collection.GetCount()):
-        props = _endpoint_props(collection.Item(i))
-        if props["container"] == container and props["name"]:
-            matches.append(props)
+    matches = [props for props in mics if props["container"] == container]
     # Prefer a capture endpoint that is itself a headset mic; on the shared
     # integrated-device container nothing else is trustworthy.
     for props in matches:
@@ -323,13 +344,16 @@ def detect_output() -> OutputEndpoint:
     device = enumerator.GetDefaultAudioEndpoint(_E_RENDER, _E_MULTIMEDIA)
     props = _endpoint_props(device)
     kind, bluetooth = classify_output(props["form_factor"], props["enumerator"])
-    mic = _headset_mic(enumerator, props["container"]) if kind == HEADSET else ""
+    mics = _active_mics(enumerator)
+    mic = _headset_mic(mics, props["container"]) if kind == HEADSET else ""
     return OutputEndpoint(
         kind=kind,
         name=props["name"] or "",
         mic_name=mic,
         bluetooth=bluetooth,
         endpoint_id=device.GetId() or "",
+        mics=tuple(sorted(m["name"] for m in mics)),
+        default_mic=_default_mic(enumerator),
     )
 
 

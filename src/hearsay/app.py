@@ -226,17 +226,27 @@ class HearsayApp:
         """
         if self._quitting:
             return
+        previous, old_route = self._endpoint, self._route
         route = self._set_endpoint(endpoint)
-        # Always reopen (with a fresh device list): even an unchanged name
-        # ("" = default) may now resolve to a different device.
-        self._mic_service.reopen(route.mic_name, refresh_devices=True)
+        output_changed = endpoint.endpoint_id != previous.endpoint_id or endpoint.kind != previous.kind
+        mic_changed = old_route is None or route.mic_label != old_route.mic_label
+        if output_changed or mic_changed:
+            # A fresh device list: a just-plugged mic is missing from the
+            # stale one, and "" (default) may now be a different device.
+            self._mic_service.reopen(route.mic_name, refresh_devices=True)
         if self._session is not None:
             self._session.set_echo_guard(route.echo_guard)
+        if not output_changed:
+            # Only the mics changed (one plugged in or removed): no output
+            # notice, loopback stays where it is.
+            if mic_changed:
+                log.info("Microphone now %s", route.mic_label)
+            return
         if self._recorder is not None and not self._config.loopback_device_name:
             self._recorder.reopen_loopback()
 
         what = "headset" if endpoint.is_headset else "speakers"
-        mic = route.mic_name or "system default mic"
+        mic = route.mic_label
         notice = f"Switched to {what} ({endpoint.name or 'default output'}) — using {mic}"
         if self._recording:
             self._set_status(f"Recording... {notice}")
@@ -396,10 +406,14 @@ class HearsayApp:
 
     def _refresh_info(self) -> None:
         if self._window:
+            if self._route is not None:
+                mic = self._route.mic_label  # the mic actually recording
+            else:
+                mic = self._config.mic_device_name or "system default"
             self._window.set_info(
                 model=self._config.model_name,
                 device=f"{self._config.device.upper()} ({self._config.compute_type})",
-                mic=f"Mic: {self._mic_name() or 'system default'}",
+                mic=f"Mic: {mic}",
             )
             self._window.set_badge(self._route.badge if self._route else "")
 
