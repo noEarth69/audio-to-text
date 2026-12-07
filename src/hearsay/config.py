@@ -12,7 +12,11 @@ from hearsay.constants import (
     DEFAULT_BEAM_SIZE,
     DEFAULT_CPU_COMPUTE,
     DEFAULT_CPU_MODEL,
+    DEFAULT_HOTKEY_TOGGLE_SESSION,
+    DEFAULT_HOTKEY_TOGGLE_WINDOW,
+    DEFAULT_PTT_KEY,
 )
+from hearsay.dictation.hotkeys import DEFAULT_BINDINGS, HotkeyBindings, validate_bindings
 from hearsay.utils.paths import get_config_path, get_default_output_dir
 
 log = logging.getLogger(__name__)
@@ -40,8 +44,25 @@ class AppConfig:
     vad_filter: bool = True
     beam_size: int = DEFAULT_BEAM_SIZE
 
+    # Global hotkeys (format: dictation/hotkeys.py)
+    ptt_key: str = DEFAULT_PTT_KEY
+    hotkey_toggle_session: str = DEFAULT_HOTKEY_TOGGLE_SESSION
+    hotkey_toggle_window: str = DEFAULT_HOTKEY_TOGGLE_WINDOW
+
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))
+
+
+def _bindings_of(config: AppConfig) -> HotkeyBindings:
+    return HotkeyBindings(
+        config.ptt_key, config.hotkey_toggle_session, config.hotkey_toggle_window,
+    )
+
+
+def _set_bindings(config: AppConfig, bindings: HotkeyBindings) -> None:
+    config.ptt_key = bindings.ptt_key
+    config.hotkey_toggle_session = bindings.toggle_session
+    config.hotkey_toggle_window = bindings.toggle_window
 
 
 class ConfigManager:
@@ -69,10 +90,22 @@ class ConfigManager:
                         config.beam_size, DEFAULT_BEAM_SIZE,
                     )
                     config.beam_size = DEFAULT_BEAM_SIZE
+                problem = validate_bindings(_bindings_of(config))
+                if problem:
+                    log.warning("Invalid hotkeys in config (%s); using the defaults", problem)
+                    _set_bindings(config, DEFAULT_BINDINGS)
                 return config
             except Exception:
                 log.warning("Failed to load config, using defaults", exc_info=True)
         return AppConfig()
+
+    def bindings(self) -> HotkeyBindings:
+        """The configured global hotkeys."""
+        return _bindings_of(self.config)
+
+    def set_bindings(self, bindings: HotkeyBindings) -> None:
+        """Store *bindings* (validated by the caller); call save() to persist."""
+        _set_bindings(self.config, bindings)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

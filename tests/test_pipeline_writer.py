@@ -14,8 +14,10 @@ dictation jobs, paste format and clipboard restore), dictation during a
 session (segmenter gate, recorder gating + dictation placement, worker uses
 the dictated text, *(dictated)* marker), release-mic-when-idle,
 source-label placement (switches, single-source, gap paragraphs),
-post-process label preservation, empty-session output, config beam_size
-loading, and engine beam_size passthrough.
+post-process label preservation, empty-session output, global hotkeys
+(binding validation, key routing for push-to-talk / combos / Settings
+capture), config beam_size and hotkey loading, and engine beam_size
+passthrough.
 """
 import queue
 import re
@@ -1116,30 +1118,164 @@ sm.key_up(False)
 sm.key_up(True)  # stray release with nothing held
 check(ev == [], f"other keys and stray releases do nothing while idle ({ev})")
 
-print("== Push-to-talk: key listener event mapping (no hook installed) ==")
-from hearsay.dictation.hotkeys import PttKeyListener  # noqa: E402
+print("== Hotkeys: binding parse, validation, display ==")
+from hearsay.dictation.hotkeys import (  # noqa: E402
+    DEFAULT_BINDINGS,
+    HotkeyBindings,
+    display_binding,
+    validate_bindings,
+)
+
+check(DEFAULT_BINDINGS == HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l"),
+      "defaults are Right Ctrl, Ctrl+Alt+H, Ctrl+Alt+L")
+check(validate_bindings(DEFAULT_BINDINGS) is None, "the defaults are valid")
+check(display_binding("ctrl_r") == "Right Ctrl", "PTT key displays as 'Right Ctrl'")
+check(display_binding("<ctrl>+<alt>+h") == "Ctrl+Alt+H", "combo displays as 'Ctrl+Alt+H'")
+check(display_binding("<shift>+<ctrl>+<f5>") == "Ctrl+Shift+F5", "modifiers display in a fixed order")
+check(validate_bindings(HotkeyBindings("f8", "<ctrl>+<alt>+<f9>", "<ctrl>+<shift>+1")) is None,
+      "F-key PTT, F-key combo and Ctrl+Shift+digit are valid")
+for _bad, _why in [
+    (HotkeyBindings("a", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l"), "a letter as PTT key"),
+    (HotkeyBindings("space", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l"), "Space as PTT key"),
+    (HotkeyBindings("", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l"), "empty PTT key"),
+    (HotkeyBindings("ctrl_r", "h", "<ctrl>+<alt>+l"), "a combo with no modifier"),
+    (HotkeyBindings("ctrl_r", "<shift>+h", "<ctrl>+<alt>+l"), "Shift alone (would type a capital)"),
+    (HotkeyBindings("ctrl_r", "<cmd>+<alt>+h", "<ctrl>+<alt>+l"), "a Windows-key combo"),
+    (HotkeyBindings("ctrl_r", "<ctrl>+<alt>+<delete>", "<ctrl>+<alt>+l"), "Ctrl+Alt+Del"),
+    (HotkeyBindings("ctrl_r", "<ctrl>+<alt>", "<ctrl>+<alt>+l"), "modifiers only"),
+    (HotkeyBindings("ctrl_r", "<ctrl>+<alt>+<bogus>", "<ctrl>+<alt>+l"), "an unknown key name"),
+    (HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<alt>+<ctrl>+H"), "session and window the same"),
+    (HotkeyBindings("f8", "<ctrl>+<alt>+<f8>", "<ctrl>+<alt>+l"), "PTT key reused in a combo"),
+]:
+    _msg = validate_bindings(_bad)
+    check(isinstance(_msg, str) and _msg, f"rejected with a message: {_why} ({_msg!r})")
+
+print("== Hotkeys: key router (virtual-key codes in, PTT / combos / capture out) ==")
+from hearsay.dictation.hotkeys import KeyRouter  # noqa: E402
+
+LCTRL, RCTRL, LALT, RALT, LSHIFT, RSHIFT = 0xA2, 0xA3, 0xA4, 0xA5, 0xA0, 0xA1
+K_C, K_H, K_J, K_L, ESC, F8 = 0x43, 0x48, 0x4A, 0x4C, 0x1B, 0x77
 
 
-class _RecordingController:
-    def __init__(self):
+class _Keys:
+    """Fake keyboard: router + event log; tracks physical key state for is_down."""
+
+    def __init__(self, bindings=DEFAULT_BINDINGS, resync=False):
         self.events = []
+        self.physical = set()
+        self.router = KeyRouter(
+            self, on_toggle_session=lambda: self.events.append("session"),
+            on_toggle_window=lambda: self.events.append("window"),
+            bindings=bindings, is_down=(self.physical.__contains__ if resync else None),
+        )
 
-    def key_down(self, is_ptt):
+    def key_down(self, is_ptt):  # DictationController stand-in
         self.events.append(("down", is_ptt))
 
     def key_up(self, is_ptt):
         self.events.append(("up", is_ptt))
 
+    def down(self, *vks):
+        for vk in vks:
+            self.router.key_down(vk)  # the hook runs before the async state updates
+            self.physical.add(vk)
 
-rc = _RecordingController()
-lst = PttKeyListener(rc)
-lst._ptt_key = "RIGHT_CTRL"  # stands in for pynput's Key.ctrl_r; start() is never called
-lst._on_press("RIGHT_CTRL")
-lst._on_press("c")
-lst._on_press("LEFT_CTRL", True)  # injected (e.g. the paster's own Ctrl+V)
-lst._on_release("RIGHT_CTRL")
-check(rc.events == [("down", True), ("down", False), ("up", True)],
-      f"listener maps the PTT key and ignores injected events ({rc.events})")
+    def up(self, *vks):
+        for vk in vks:
+            self.router.key_up(vk)
+            self.physical.discard(vk)
+
+    def take(self):
+        ev, self.events = self.events, []
+        return ev
+
+
+kb = _Keys()
+kb.down(RCTRL, RCTRL, RCTRL)  # auto-repeat
+kb.down(K_C)
+kb.up(K_C, RCTRL)
+check(kb.take() == [("down", True), ("down", False), ("up", False), ("up", True)],
+      "PTT key forwarded once per press; other keys forwarded as non-PTT")
+
+kb.down(LCTRL, LALT, K_H, K_H, K_H)
+check(kb.take().count("session") == 1, "Ctrl+Alt+H fires once per press, not on auto-repeat")
+kb.up(K_H)
+kb.down(K_H)
+check("session" in kb.take(), "releasing and pressing H again fires again")
+kb.up(K_H)
+kb.down(K_L)
+kb.up(K_L, LALT, LCTRL)
+check([e for e in kb.take() if isinstance(e, str)] == ["window"], "Ctrl+Alt+L toggles the window")
+
+kb.down(LCTRL, LALT, LSHIFT, K_H)
+kb.up(K_H, LSHIFT, LALT, LCTRL)
+check("session" not in kb.take(), "Ctrl+Alt+Shift+H does not match Ctrl+Alt+H (exact modifiers)")
+
+kb.down(LCTRL, RALT, K_H)  # AltGr arrives as a fake Left Ctrl + Right Alt
+kb.up(K_H, RALT, LCTRL)
+check("session" not in kb.take(), "AltGr+H is not Ctrl+Alt+H")
+
+kb.down(RCTRL, LALT, K_H)
+ev = kb.take()
+check(ev == [("down", True), ("down", False), ("down", False), "session"],
+      f"Right Ctrl+Alt+H fires the combo and cancels the dictation it started ({ev})")
+kb.up(K_H, LALT, RCTRL)
+kb.take()
+
+kb.router.set_bindings(HotkeyBindings("f8", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l"))
+kb.down(RCTRL)
+kb.up(RCTRL)
+kb.down(F8)
+kb.up(F8)
+check(kb.take() == [("down", False), ("up", False), ("down", True), ("up", True)],
+      "a new PTT key takes effect at once; the old one is an ordinary key")
+kb.down(F8)
+kb.router.set_bindings(DEFAULT_BINDINGS)
+kb.up(F8)
+check(kb.take() == [("down", True), ("up", True)], "the key that started a hold ends it after a rebind")
+
+kb = _Keys(resync=True)
+kb.down(LCTRL, LALT)
+kb.physical.clear()  # their key-ups were lost (Win+L, secure desktop)
+kb.down(K_H)
+check("session" not in kb.take(), "lost modifier key-ups are resynced: plain H fires nothing")
+kb.up(K_H)
+kb.take()
+kb.down(RCTRL)
+kb.physical.clear()  # PTT key-up lost too
+kb.down(RCTRL)
+check(kb.take() == [("down", True), ("up", True), ("down", True)],
+      "a PTT press after a lost key-up ends the old hold and starts a new one")
+
+kb = _Keys()
+got = []
+kb.down(RCTRL)
+kb.router.begin_capture("combo", got.append)
+kb.down(LCTRL, LALT)
+kb.up(LALT, LCTRL)  # modifiers alone don't end a combo capture
+kb.down(LCTRL, LALT, K_H)
+check(got == ["<ctrl>+<alt>+h"], f"combo capture returns the pressed combination ({got})")
+check(kb.take() == [("down", True), ("down", False)],
+      "capture cancels a dictation in progress and neither feeds PTT nor fires combos")
+kb.down(K_H)  # auto-repeat after the capture ended
+kb.up(K_H, LALT, LCTRL, RCTRL)
+check(kb.take() == [("up", False), ("up", False), ("up", False), ("up", True)],
+      "keys held through the end of a capture are not replayed as presses")
+got.clear()
+kb.router.begin_capture("key", got.append)
+kb.down(RSHIFT)
+check(got == ["shift_r"], f"key capture returns the first key pressed ({got})")
+kb.up(RSHIFT)
+got.clear()
+kb.router.begin_capture("key", got.append)
+kb.down(ESC)
+kb.up(ESC)
+kb.router.begin_capture("combo", got.append)
+kb.router.cancel_capture()
+check(got == [None, None], f"Esc and cancel_capture end a capture with None ({got})")
+kb.take()
+kb.down(LCTRL, LALT, K_H)
+check("session" in kb.take(), "hotkeys work again after a capture")
 
 print("== Push-to-talk: paste format and clipboard swap ==")
 check(format_paste_text("  Hello there. \n") == "Hello there. ",
@@ -1602,6 +1738,22 @@ for _bad in (0, -3, "5", True, None):
     _cfg_path.write_text(_json.dumps({"beam_size": _bad}), encoding="utf-8")
     check(ConfigManager(path=_cfg_path).config.beam_size == DEFAULT_BEAM_SIZE,
           f"invalid beam_size {_bad!r} falls back to the default")
+
+print("== Config: hotkey bindings ==")
+_cfg_path.write_text(_json.dumps({"setup_complete": True}), encoding="utf-8")
+_cm = ConfigManager(path=_cfg_path)
+check(_cm.bindings() == DEFAULT_BINDINGS, "a config without hotkey fields gets the defaults")
+_cm.config.ptt_key, _cm.config.hotkey_toggle_session = "f8", "<ctrl>+<shift>+s"
+_cm.save()
+_saved = _json.loads(_cfg_path.read_text(encoding="utf-8"))
+check((_saved["ptt_key"], _saved["hotkey_toggle_session"], _saved["hotkey_toggle_window"])
+      == ("f8", "<ctrl>+<shift>+s", "<ctrl>+<alt>+l"), f"config stores the three fields ({_saved})")
+check(ConfigManager(path=_cfg_path).bindings()
+      == HotkeyBindings("f8", "<ctrl>+<shift>+s", "<ctrl>+<alt>+l"), "bindings round-trip")
+for _bad in ({"ptt_key": "a"}, {"hotkey_toggle_window": "<ctrl>+<alt>+h"}, {"ptt_key": 5}):
+    _cfg_path.write_text(_json.dumps(_bad), encoding="utf-8")
+    check(ConfigManager(path=_cfg_path).bindings() == DEFAULT_BINDINGS,
+          f"invalid hotkeys {_bad} fall back to the defaults")
 
 print("== Engine: beam_size / condition_on_previous_text passthrough ==")
 class _FakeWhisperModel:

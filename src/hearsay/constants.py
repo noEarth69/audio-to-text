@@ -86,5 +86,10 @@ PTT_MIN_HOLD_S = 0.3          # shorter holds (stray taps) are ignored
 PTT_MAX_CAPTURE_S = 120       # cap on buffered dictation audio (e.g. a missed key-up)
 PASTE_RESTORE_DELAY_S = 0.2   # wait after Ctrl+V before restoring the clipboard
 
+# Global hotkeys (config defaults; format in dictation/hotkeys.py)
+DEFAULT_PTT_KEY = "ctrl_r"                         # hold to dictate
+DEFAULT_HOTKEY_TOGGLE_SESSION = "<ctrl>+<alt>+h"   # start/stop a session
+DEFAULT_HOTKEY_TOGGLE_WINDOW = "<ctrl>+<alt>+l"    # show/hide the main window
+
 # UI
 TRANSCRIPT_POLL_MS = 250  # Poll the session's transcript queue every 250ms

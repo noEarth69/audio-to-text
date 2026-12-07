@@ -18,6 +18,7 @@ No API calls, no cloud services -- everything runs on your machine.
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
 - **Main window** -- Start/Stop button, audio source selector, and a live transcript that fills in as you record
 - **Push-to-talk dictation** -- hold **Right Ctrl** in any application, speak, release: the text is pasted at your cursor
+- **Global hotkeys** -- **Ctrl+Alt+H** starts/stops a session and **Ctrl+Alt+L** shows/hides the window from any application; all hotkeys can be changed in Settings
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
 - **Markdown output** -- date-stamped `.md` transcripts saved to your chosen directory
@@ -93,6 +94,18 @@ Hold **Right Ctrl** anywhere in Windows, speak, and release. Hearsay transcribes
 - **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While Right Ctrl is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
 - **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
 
+### Hotkeys
+
+These work while any other application has focus:
+
+| Hotkey | Action |
+|--------|--------|
+| **Right Ctrl** (hold) | Push-to-talk dictation |
+| **Ctrl+Alt+H** | Start / stop a session (same as the window's Start/Stop; uses the source selected in the window) |
+| **Ctrl+Alt+L** | Show / hide the main window (a window hidden behind other apps is brought to the front) |
+
+To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need Ctrl or Alt; Windows-key combinations and Ctrl+Alt+Del are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
+
 ## Hardware Requirements
 
 | Setup | Recommended Model | Speed |
@@ -124,7 +137,7 @@ src/hearsay/
 ├── constants.py             # App name, model table, defaults
 ├── dictation/
 │   ├── push_to_talk.py      # PttStateMachine, DictationController, Dictation, DictationJob
-│   ├── hotkeys.py           # Global key listener (pynput) for Right Ctrl
+│   ├── hotkeys.py           # Hotkey bindings, KeyRouter (PTT / combos / capture), pynput listener
 │   └── paster.py            # Clipboard save / Ctrl+V / restore paste
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
@@ -146,7 +159,8 @@ src/hearsay/
 │   ├── wizard.py            # First-run setup wizard
 │   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript, dictation)
 │   ├── about_window.py      # About dialog
-│   ├── settings_window.py   # Settings editor
+│   ├── settings_window.py   # Settings editor (incl. press-a-key hotkey fields)
+│   ├── foreground.py        # Win32 foreground check / bring-to-front
 │   ├── window_icon.py       # Title-bar icon helper (Hearsay logo)
 │   ├── icons.py             # Programmatic icon generation
 │   └── theme.py             # customtkinter theme

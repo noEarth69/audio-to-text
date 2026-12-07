@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from tkinter import filedialog
 from typing import Callable
 
@@ -18,9 +19,27 @@ from hearsay.constants import (
     BEAM_SIZE_CHOICES,
     MODEL_TABLE,
 )
+from hearsay.dictation.hotkeys import (
+    CAPTURE_COMBO,
+    CAPTURE_KEY,
+    KeyRouter,
+    display_binding,
+    validate_bindings,
+)
+from hearsay.ui.foreground import is_foreground
 from hearsay.ui.window_icon import apply_window_icon
+from hearsay.utils.threading_utils import safe_after
 
 log = logging.getLogger(__name__)
+
+# Hotkey fields: (HotkeyBindings field, label, capture kind)
+_HOTKEY_FIELDS = (
+    ("ptt_key", "Push-to-talk (hold)", CAPTURE_KEY),
+    ("toggle_session", "Start/stop session", CAPTURE_COMBO),
+    ("toggle_window", "Show/hide window", CAPTURE_COMBO),
+)
+_HOTKEY_HINT = "Click a field, then press the new key or combination. Esc cancels."
+_CAPTURE_FOCUS_POLL_MS = 300
 
 # Picker label for "let the app pick the system default device".
 _AUTO_DEVICE = "Automatic (system default)"
@@ -67,6 +86,7 @@ class SettingsWindow(ctk.CTkToplevel):
         master: ctk.CTk,
         config_manager: ConfigManager,
         on_saved: Callable[[], None] | None = None,
+        hotkeys: KeyRouter | None = None,
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_NAME} Settings")
@@ -77,8 +97,13 @@ class SettingsWindow(ctk.CTkToplevel):
         self._config_manager = config_manager
         self._config = config_manager.config
         self._on_saved = on_saved
+        self._hotkeys = hotkeys
+        self._bindings = config_manager.bindings()
+        self._capturing: str | None = None  # HotkeyBindings field being captured
+        self._hotkey_buttons: dict[str, ctk.CTkButton] = {}
 
         self._build_ui()
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self.grab_set()
 
     def _build_ui(self) -> None:
@@ -140,6 +165,29 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkOptionMenu(
             scroll, variable=self._sys_var, values=sys_choices, width=360
         ).pack(anchor="w", padx=15)
+
+        # ── Hotkeys ──
+        ctk.CTkLabel(scroll, text="Hotkeys", font=("Segoe UI", 14, "bold")).pack(
+            anchor="w", pady=(15, 5)
+        )
+        for field_name, label, kind in _HOTKEY_FIELDS:
+            row = ctk.CTkFrame(scroll, fg_color="transparent")
+            row.pack(fill="x", padx=15, pady=2)
+            ctk.CTkLabel(row, text=label, width=150, anchor="w").pack(side="left")
+            button = ctk.CTkButton(
+                row, width=200, text=display_binding(getattr(self._bindings, field_name)),
+                command=lambda f=field_name, k=kind: self._begin_capture(f, k),
+                state="normal" if self._hotkeys is not None else "disabled",
+            )
+            button.pack(side="left")
+            self._hotkey_buttons[field_name] = button
+        self._hotkey_hint = ctk.CTkLabel(
+            scroll,
+            text=_HOTKEY_HINT if self._hotkeys is not None
+            else "Hotkeys can be changed once setup is complete.",
+            font=("Segoe UI", 10), text_color="gray", wraplength=460, justify="left",
+        )
+        self._hotkey_hint.pack(anchor="w", padx=15)
 
         # ── Model ──
         ctk.CTkLabel(scroll, text="Whisper Model", font=("Segoe UI", 14, "bold")).pack(
@@ -241,6 +289,59 @@ class SettingsWindow(ctk.CTkToplevel):
             command=self._cancel
         ).pack(side="right", padx=5)
 
+    # ── Hotkey capture ──
+
+    def _begin_capture(self, field_name: str, kind: str) -> None:
+        """Route the next key press(es) to *field_name* instead of the hotkeys."""
+        if self._hotkeys is None:
+            return
+        self._capturing = field_name
+        self._hotkey_buttons[field_name].configure(
+            text="Press a key..." if kind == CAPTURE_KEY else "Press a combination...")
+        self._set_hint(_HOTKEY_HINT)
+        root = self.master
+        self._hotkeys.begin_capture(
+            kind, lambda result: safe_after(root, 0, self._on_captured, field_name, result))
+        self.after(_CAPTURE_FOCUS_POLL_MS, self._watch_focus)
+
+    def _watch_focus(self) -> None:
+        """End the capture if the user switched to another app, so keys typed
+        there don't become a binding."""
+        if self._capturing is None or not self.winfo_exists():
+            return
+        if not is_foreground(self):
+            self._hotkeys.cancel_capture()
+            return
+        self.after(_CAPTURE_FOCUS_POLL_MS, self._watch_focus)
+
+    def _on_captured(self, field_name: str, result: str | None) -> None:
+        """Main thread: a capture ended with a binding, or None (cancelled)."""
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if self._capturing == field_name:
+            self._capturing = None
+        if result is not None:
+            candidate = replace(self._bindings, **{field_name: result})
+            problem = validate_bindings(candidate)
+            if problem:
+                self._set_hint(f"{display_binding(result)} not set. {problem}", error=True)
+            else:
+                self._bindings = candidate
+                self._set_hint(_HOTKEY_HINT)
+        self._hotkey_buttons[field_name].configure(
+            text=display_binding(getattr(self._bindings, field_name)))
+
+    def _set_hint(self, text: str, error: bool = False) -> None:
+        self._hotkey_hint.configure(text=text, text_color="#d9534f" if error else "gray")
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self and self._hotkeys is not None and self._capturing:
+            self._capturing = None
+            self._hotkeys.cancel_capture()
+
     def _browse(self) -> None:
         path = filedialog.askdirectory(
             initialdir=self._config.output_dir,
@@ -261,6 +362,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._config.vad_filter = self._vad_var.get()
         self._config.beam_size = int(self._beam_var.get())
         self._config.output_dir = self._dir_var.get()
+        self._config_manager.set_bindings(self._bindings)
         self._config_manager.save()
         log.info("Settings saved")
         self.grab_release()

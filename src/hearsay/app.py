@@ -19,7 +19,12 @@ from hearsay.constants import (
     AUDIO_SOURCE_MIC,
     TRANSCRIPT_POLL_MS,
 )
-from hearsay.dictation.hotkeys import PttKeyListener
+from hearsay.dictation.hotkeys import (
+    HotkeyListener,
+    KeyRouter,
+    async_key_down,
+    display_binding,
+)
 from hearsay.dictation.paster import Paster
 from hearsay.dictation.push_to_talk import Dictation, DictationController
 from hearsay.output.markdown_writer import MarkdownWriter
@@ -62,7 +67,9 @@ class HearsayApp:
         self._mic_service = self._make_mic_service()
         self._worker: TranscriptionWorker | None = None
         self._dictation: DictationController | None = None
-        self._ptt_listener: PttKeyListener | None = None
+        # Global hotkeys: push-to-talk key + session/window combos
+        self._hotkeys: KeyRouter | None = None
+        self._hotkey_listener: HotkeyListener | None = None
         # Recorder gated by the push-to-talk capture in progress (None outside a session)
         self._ptt_recorder: AudioRecorder | None = None
         self._paster = Paster()
@@ -126,6 +133,7 @@ class HearsayApp:
             on_source_change=self._on_source_change,
         )
         self._refresh_info()
+        self._window.set_ptt_key(display_binding(self._config.ptt_key))
 
         if not self._config.setup_complete:
             # The wizard picks (and downloads) the model; services start after it.
@@ -167,15 +175,15 @@ class HearsayApp:
             on_load_failed=lambda exc: safe_after(self._root, 0, self._on_model_failed, exc),
         )
         self._worker.start()
-        self._start_push_to_talk()
+        self._start_hotkeys()
         self._set_status("Loading model...")
         if self._window:
             self._window.set_busy(False)
 
     # ── Push-to-talk dictation ─────────────────────────────────────
 
-    def _start_push_to_talk(self) -> None:
-        """Start the global Right Ctrl listener (app lifetime)."""
+    def _start_hotkeys(self) -> None:
+        """Start push-to-talk and the global hotkeys (app lifetime)."""
         worker = self._worker
         self._dictation = DictationController(
             self._mic_service,
@@ -186,8 +194,29 @@ class HearsayApp:
             on_capture_start=self._on_ptt_capture_start,
             on_capture_end=self._on_ptt_capture_end,
         )
-        self._ptt_listener = PttKeyListener(self._dictation)
-        self._ptt_listener.start()
+        # Hotkey callbacks run inside the keyboard hook: hop to the Tk thread.
+        self._hotkeys = KeyRouter(
+            self._dictation,
+            on_toggle_session=lambda: safe_after(self._root, 0, self._toggle_session),
+            on_toggle_window=lambda: safe_after(self._root, 0, self._toggle_window),
+            bindings=self._config_manager.bindings(),
+            is_down=async_key_down,
+        )
+        self._hotkey_listener = HotkeyListener(self._hotkeys)
+        self._hotkey_listener.start()
+
+    def _toggle_session(self) -> None:
+        """Session hotkey: start or stop, the same path as the window and tray."""
+        if self._recording:
+            log.info("Session hotkey: stopping")
+            self._stop_recording()
+        else:
+            log.info("Session hotkey: starting")
+            self._start_recording(self._config.audio_source)
+
+    def _toggle_window(self) -> None:
+        if self._window and not self._quitting:
+            self._window.toggle()
 
     def _can_dictate(self) -> bool:
         """Key-listener thread: may a push-to-talk press start a capture?
@@ -240,7 +269,8 @@ class HearsayApp:
             self._tray.notify(f"The transcription model failed to load: {exc}")
 
     def _apply_config_changes(self) -> None:
-        """Reload the model / reopen the mic if their settings changed."""
+        """Apply saved settings: hotkeys at once; reload the model / reopen
+        the mic if their settings changed."""
         self._config = self._config_manager.config
         self._refresh_info()
         if self._worker is None:
@@ -265,6 +295,10 @@ class HearsayApp:
         if self._config.mic_device_name != self._mic_service.device_name:
             log.info("Microphone setting changed; reopening mic")
             self._mic_service.reopen(self._config.mic_device_name)
+        if self._hotkeys is not None:
+            self._hotkeys.set_bindings(self._config_manager.bindings())
+        if self._window:
+            self._window.set_ptt_key(display_binding(self._config.ptt_key))
 
     def _refresh_info(self) -> None:
         if self._window:
@@ -298,7 +332,8 @@ class HearsayApp:
             self._root,
             0,
             lambda: SettingsWindow(self._root, self._config_manager,
-                                   on_saved=self._apply_config_changes),
+                                   on_saved=self._apply_config_changes,
+                                   hotkeys=self._hotkeys),
         )
 
     def _on_source_change(self, source: str) -> None:
@@ -623,8 +658,8 @@ class HearsayApp:
             return
         self._quitting = True
         log.info("Shutting down %s", APP_NAME)
-        if self._ptt_listener is not None:
-            self._ptt_listener.stop()
+        if self._hotkey_listener is not None:
+            self._hotkey_listener.stop()
         if self._window:
             self._window.hide()
         self._stop_recording()  # no-op when idle; queues the session's teardown

@@ -18,6 +18,7 @@ from hearsay.constants import (
 from hearsay.dictation.push_to_talk import PTT_RECORDING, PTT_TRANSCRIBING
 from hearsay.output.live_layout import LiveLayout
 from hearsay.transcription.engine import TranscriptionResult
+from hearsay.ui.foreground import bring_to_front, is_foreground
 from hearsay.ui.window_icon import apply_window_icon
 
 log = logging.getLogger(__name__)
@@ -132,13 +133,14 @@ class MainWindow(ctk.CTkToplevel):
         self._reset_partial_mark()
 
         # --- Dictation history (push-to-talk; in memory only) ---
-        ctk.CTkLabel(
+        self._dictation_label = ctk.CTkLabel(
             self,
             text="Dictation (hold Right Ctrl)",
             font=("Segoe UI", 11, "bold"),
             text_color="gray",
             anchor="w",
-        ).pack(fill="x", padx=12)
+        )
+        self._dictation_label.pack(fill="x", padx=12)
         self._dictation_box = ctk.CTkTextbox(
             self,
             height=90,
@@ -300,21 +302,24 @@ class MainWindow(ctk.CTkToplevel):
         self._layout = LiveLayout()
         self._reset_partial_mark()
 
+    def set_ptt_key(self, key_label: str) -> None:
+        """Name the push-to-talk key in the dictation heading."""
+        self._dictation_label.configure(text=f"Dictation (hold {key_label})")
+
     # --- Visibility ---
 
     def show(self) -> None:
-        """Show and raise the window."""
-        self.deiconify()
-        self.lift()
-        self.focus_force()
+        """Show the window and bring it in front of other apps."""
+        bring_to_front(self)
 
     def hide(self) -> None:
         """Hide the window without destroying it."""
         self.withdraw()
 
     def toggle(self) -> None:
-        """Toggle visibility."""
-        if self.winfo_viewable():
+        """Hide the window if it is the active window; otherwise show it in
+        front (a window hidden behind other apps is raised, not hidden)."""
+        if self.winfo_viewable() and is_foreground(self):
             self.hide()
         else:
             self.show()
