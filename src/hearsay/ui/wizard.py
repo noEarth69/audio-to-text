@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 from tkinter import filedialog
 
 import customtkinter as ctk
 
 from hearsay.audio.devices import list_input_devices, list_loopback_devices
-from hearsay.config import AppConfig, ConfigManager
+from hearsay.config import ConfigManager
 from hearsay.constants import (
     APP_NAME,
     AUDIO_SOURCE_BOTH,
@@ -21,7 +20,6 @@ from hearsay.constants import (
 from hearsay.transcription.gpu_detect import GPUInfo, detect_gpu
 from hearsay.transcription.model_manager import download_model
 from hearsay.ui.window_icon import apply_window_icon
-from hearsay.utils.paths import get_default_output_dir
 
 log = logging.getLogger(__name__)
 
@@ -331,8 +329,11 @@ class SetupWizard(ctk.CTkToplevel):
             self.after(0, self._download_complete)
         except Exception as e:
             log.error("Model download failed", exc_info=True)
+            # Format now: Python unbinds `e` when the except block ends,
+            # before the deferred callback runs.
+            message = f"Download failed: {e}"
             self.after(0, lambda: self._dl_status.configure(
-                text=f"Download failed: {e}", text_color="red"
+                text=message, text_color="red"
             ))
             self.after(0, lambda: self._next_btn.configure(state="normal"))
 
