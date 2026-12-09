@@ -80,6 +80,14 @@ def _stop_and_join(recorder: AudioRecorder) -> None:
         )
 
 
+def _live_origin(recorder: AudioRecorder | None) -> float | None:
+    """The capture origin a session's results are typed against, or None
+    when they must not be typed: only a System session feeds live typing."""
+    if recorder is None or recorder.source != AUDIO_SOURCE_SYSTEM:
+        return None
+    return recorder.capture_origin
+
+
 class _LiveCapture:
     """Live typing's standalone system-only capture, outside a session: a
     worker session with its own result queue, and (once the devices are
@@ -106,8 +114,16 @@ class HearsayApp:
     own recorder and worker session, results offered to the typer and shown
     in the live transcript, nothing written to disk. It shares the session's
     device handover: whichever recorder stops next installs
-    ``_devices_released``, and whichever starts next waits on it. Starting a
-    session switches live typing off. Switched on while the model loads, it
+    ``_devices_released``, and whichever starts next waits on it.
+
+    Sessions: a System session takes over from the standalone capture (about
+    a 1 s gap; the utterance in progress is cut) and its results are offered
+    to the typer too — the writer still gets only session results — and the
+    standalone capture resumes once the session's devices are released. A Mic
+    or Both session switches live typing off (with a notice) for good, and
+    turning it on during one is refused: the microphone is never typed live.
+
+    Switched on while the model loads, it
     stays on and its capture starts once the model is ready; a failed model
     refuses it or switches it off, as does a capture failure (loudly). Silence
     is not a failure: the standalone capture has no no-audio handler.
@@ -146,6 +162,7 @@ class HearsayApp:
 
         # State
         self._recording = False
+        self._session_source: str | None = None  # while recording
         self._recording_start_time: float | None = None
         self._teardown_thread: threading.Thread | None = None
         # Set once the previous session's recorder has exited and released the
@@ -554,13 +571,23 @@ class HearsayApp:
             return
 
         if self._live_typing:
-            # Its standalone capture hands the devices over: the session
-            # below waits for the release event this stop installs.
-            log.info("Session starting: switching live typing off")
-            self._set_live_typing(False)
+            if source == AUDIO_SOURCE_SYSTEM:
+                # Live typing carries on from the session's results. Its
+                # standalone capture hands the devices over: the session
+                # below waits for the release event this stop installs.
+                log.info("System session starting: live typing continues from it")
+                self._stop_live_capture()
+            else:
+                # The microphone is never typed live: off, and it stays off.
+                log.info("%s session starting: switching live typing off", source)
+                self._set_live_typing(False)
+                if self._tray:
+                    self._tray.notify("Live typing switched off: a microphone "
+                                      "session started. Turn it back on after it ends.")
 
         log.info("Starting recording (source=%s)", source)
         self._recording = True
+        self._session_source = source
         self._session_holds_mic = False
         self._recording_start_time = time.time()
         self._session_gen += 1
@@ -706,6 +733,7 @@ class HearsayApp:
 
         log.info("Stopping recording")
         self._recording = False
+        self._session_source = None
         self._session_gen += 1
 
         if self._tray:
@@ -733,6 +761,14 @@ class HearsayApp:
             name="RecordingTeardown",
         )
         self._teardown_thread.start()
+
+        if (self._live_typing and not self._quitting
+                and self._worker is not None and self._worker.loaded):
+            # Still on after a System session: the standalone capture takes
+            # over once the session's recorder has released the devices.
+            # (Still loading, _on_model_loaded starts it instead.)
+            log.info("Session stopped: live typing resumes its own capture")
+            self._start_live_capture(self._live_gen)
 
     def _teardown_recording(
         self,
@@ -764,7 +800,8 @@ class HearsayApp:
             log.warning("Transcription for the session did not finish within 120s")
 
         # 3. Drain results that arrived after polling stopped.
-        self._consume_results(transcript_queue, writer, on_main_thread=False)
+        self._consume_results(transcript_queue, writer, on_main_thread=False,
+                              origin=_live_origin(recorder))
 
         # 4. Finalize the transcript.
         duration = time.time() - start_time if start_time else None
@@ -790,6 +827,8 @@ class HearsayApp:
         if self._window:
             self._window.end_session(end_time)
         if not self._recording:
+            if final_status == "Idle" and self._live_typing:
+                final_status = _LIVE_TYPING_ON_STATUS
             self._set_status(final_status)
 
     def _poll_transcripts(self) -> None:
@@ -797,7 +836,9 @@ class HearsayApp:
         if not self._recording:
             return
 
-        self._consume_results(self._transcript_queue, self._writer, on_main_thread=True)
+        recorder = self._recorder
+        self._consume_results(self._transcript_queue, self._writer, on_main_thread=True,
+                              origin=_live_origin(recorder))
         if self._recording:
             safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_transcripts)
 
@@ -806,9 +847,11 @@ class HearsayApp:
         transcript_queue: queue.Queue,
         writer: MarkdownWriter | None,
         on_main_thread: bool,
+        origin: float | None = None,
     ) -> None:
         """Write every queued final to the transcript; show every result in
-        the window (partials only there, greyed, until their final replaces them)."""
+        the window (partials only there, greyed, until their final replaces them),
+        and offer it to live typing (*origin*: the session's capture origin)."""
         try:
             while True:
                 result = transcript_queue.get_nowait()
@@ -816,10 +859,21 @@ class HearsayApp:
                     writer.append(result)
                 if on_main_thread:
                     self._show_result(result)
+                    self._offer_live(result, origin)
                 else:
                     safe_after(self._root, 0, self._show_result, result)
+                    safe_after(self._root, 0, self._offer_live, result, origin)
         except queue.Empty:
             pass
+
+    def _offer_live(self, result: TranscriptionResult, origin: float | None) -> None:
+        """Main thread: offer a session result to the typer while live typing
+        is on (only during a System session — any other switches it off).
+        Checked here, on the main thread, so a result drained after live
+        typing was switched off is never typed."""
+        typer = self._live_typer
+        if self._live_typing and typer is not None and origin is not None:
+            typer.offer(result, origin)
 
     # ── Live typing (main thread) ──────────────────────────────────
 
@@ -848,13 +902,20 @@ class HearsayApp:
                 self._tray.notify("Can't turn on live typing: the transcription "
                                   "model failed to load. Check the model settings.")
             return
-        if self._recording:
-            log.info("Live typing refused: a session is recording")
-            self._set_status("Recording... — stop the session to use live typing")
+        if self._recording and self._session_source != AUDIO_SOURCE_SYSTEM:
+            log.info("Live typing refused: a %s session is recording", self._session_source)
+            self._set_status("Recording... — live typing is off during a microphone session")
+            if self._tray:
+                self._tray.notify("Can't turn on live typing during a microphone "
+                                  "session: it only types system audio.")
             return
         log.info("Live typing on")
         self._live_typing = True
         self._live_gen += 1
+        if self._recording:
+            # A System session: its results are offered to the typer, so no
+            # standalone capture. Stopping the session starts one.
+            return
         if not worker.loaded:
             log.info("Live typing waits for the model")
             self._set_status(_LIVE_TYPING_WAITS_STATUS)
