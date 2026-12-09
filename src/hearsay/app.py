@@ -54,6 +54,8 @@ log = logging.getLogger(__name__)
 
 _LIVE_TYPING_ON_STATUS = "Live typing on — click into the window to type into"
 _LIVE_TYPING_WAITS_STATUS = "Live typing waits for the model…"
+# Once a second until the tray icon shows: the config load notice is shown once ever.
+_LOAD_NOTICE_ATTEMPTS = 60
 
 
 def _engine_key(config) -> tuple:
@@ -217,6 +219,10 @@ class HearsayApp:
         )
         tray_thread = threading.Thread(target=self._tray.run, daemon=True, name="TrayIcon")
         tray_thread.start()
+        if self._config_manager.load_notice:
+            # E.g. upgrading moved the live-typing hotkey off a taken Ctrl+Alt+T.
+            safe_after(self._root, 1000, self._show_load_notice,
+                       self._config_manager.load_notice, _LOAD_NOTICE_ATTEMPTS)
 
         self._window = MainWindow(
             self._root,
@@ -352,6 +358,16 @@ class HearsayApp:
                  route.mic_name or "default", "on" if route.echo_guard else "off")
         self._refresh_info()
         return route
+
+    def _show_load_notice(self, notice: str, attempts_left: int) -> None:
+        """Main thread: show the config load notice, retrying each second
+        until the tray icon can take it (the change is already saved)."""
+        if self._quitting or self._tray is None or self._tray.notify(notice):
+            return
+        if attempts_left > 1:
+            safe_after(self._root, 1000, self._show_load_notice, notice, attempts_left - 1)
+        else:
+            log.warning("Could not show the config notice: %s", notice)
 
     def _maybe_bluetooth_tip(self) -> None:
         """Once ever: explain why a Bluetooth headset mic sounds worse."""

@@ -17,10 +17,22 @@ from hearsay.constants import (
     DEFAULT_HOTKEY_TOGGLE_WINDOW,
     DEFAULT_PTT_KEY,
 )
-from hearsay.dictation.hotkeys import DEFAULT_BINDINGS, HotkeyBindings, validate_bindings
+from hearsay.dictation.hotkeys import (
+    DEFAULT_BINDINGS,
+    HotkeyBindings,
+    display_binding,
+    validate_bindings,
+)
 from hearsay.utils.paths import get_config_path, get_default_output_dir
 
 log = logging.getLogger(__name__)
+
+# Live-typing hotkeys tried, in order, when an upgraded config already uses
+# the default Ctrl+Alt+T: only the session and window combos can clash, so
+# one of three is always free.
+LIVE_TYPING_FALLBACK_HOTKEYS = (
+    "<ctrl>+<alt>+<shift>+t", "<ctrl>+<alt>+y", "<ctrl>+<alt>+<shift>+y",
+)
 
 
 @dataclass
@@ -72,12 +84,34 @@ def _set_bindings(config: AppConfig, bindings: HotkeyBindings) -> None:
     config.hotkey_toggle_live_typing = bindings.toggle_live_typing
 
 
+def _bind_free_live_typing_hotkey(config: AppConfig) -> bool:
+    """For a config from before live typing whose hotkeys clash with the new
+    default: bind live typing to the first fallback that makes every hotkey
+    valid, keeping the others. False if none does (the others are invalid)."""
+    for candidate in LIVE_TYPING_FALLBACK_HOTKEYS:
+        config.hotkey_toggle_live_typing = candidate
+        if validate_bindings(_bindings_of(config)) is None:
+            return True
+    return False
+
+
 class ConfigManager:
-    """Load and save AppConfig to JSON in %APPDATA%\\Hearsay."""
+    """Load and save AppConfig to JSON in %APPDATA%\\Hearsay.
+
+    *load_notice* is a message for the user about a change made while
+    loading (None if there was none). Such a change is saved at once, so the
+    notice appears only once.
+    """
 
     def __init__(self, path: Path | None = None):
         self.path = path or get_config_path()
+        self.load_notice: str | None = None
         self.config = self._load()
+        if self.load_notice:
+            try:
+                self.save()
+            except OSError:
+                log.warning("Could not save the adjusted config", exc_info=True)
 
     def _load(self) -> AppConfig:
         if self.path.exists():
@@ -98,6 +132,19 @@ class ConfigManager:
                     )
                     config.beam_size = DEFAULT_BEAM_SIZE
                 problem = validate_bindings(_bindings_of(config))
+                if problem and "hotkey_toggle_live_typing" not in data:
+                    if _bind_free_live_typing_hotkey(config):
+                        problem = None
+                        log.warning(
+                            "Default live-typing hotkey clashes with the configured "
+                            "hotkeys; using %s", config.hotkey_toggle_live_typing,
+                        )
+                        self.load_notice = (
+                            f"{display_binding(DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING)} is "
+                            "already one of your hotkeys, so live typing on/off is "
+                            f"{display_binding(config.hotkey_toggle_live_typing)}. "
+                            "Change it in Settings > Hotkeys."
+                        )
                 if problem:
                     log.warning("Invalid hotkeys in config (%s); using the defaults", problem)
                     _set_bindings(config, DEFAULT_BINDINGS)

@@ -141,6 +141,8 @@ These work while any other application has focus:
 | **Ctrl+Alt+L** | Show / hide the main window (a window hidden behind other apps is brought to the front) |
 | **Ctrl+Alt+T** | Live typing on / off (same as the window's Live typing switch and the tray item) |
 
+Upgrading from a version without live typing keeps your hotkeys. If one of them is already Ctrl+Alt+T, live typing gets the first free one of **Ctrl+Alt+Shift+T**, **Ctrl+Alt+Y** or **Ctrl+Alt+Shift+Y** instead, and a one-time notification tells you which.
+
 To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need two modifiers (e.g. Ctrl+Alt, Ctrl+Shift) so they don't double as an app shortcut like Ctrl+C or Alt+F4; Windows-key combinations, Ctrl+Alt+Del and Ctrl+Shift+Esc are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
 
 ## Hardware Requirements
