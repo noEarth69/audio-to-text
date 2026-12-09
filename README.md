@@ -43,6 +43,8 @@ pip install -r requirements.txt
 python -m hearsay
 ```
 
+To run the automated checks (lint and tests, no audio hardware needed; CI runs the same): `pip install -r requirements-dev.txt`, then `python scripts/check.py`.
+
 On first launch, the setup wizard walks you through:
 1. Hardware detection (GPU vs CPU)
 2. Audio source selection
