@@ -558,6 +558,42 @@ with tempfile.TemporaryDirectory() as _dir:
         check(ConfigManager(path=_cfg).bindings() == DEFAULT_BINDINGS,
               f"an invalid live-typing hotkey {_bad!r} falls back to the defaults")
 
+print("Config: upgrading when Ctrl+Alt+T is already bound (#27)")
+with tempfile.TemporaryDirectory() as _dir:
+    _cfg = Path(_dir) / "config.json"
+    _cfg.write_text(json.dumps({"ptt_key": "f8", "hotkey_toggle_session": "<ctrl>+<alt>+t"}),
+                    encoding="utf-8")
+    _cm = ConfigManager(path=_cfg)
+    _b = _cm.bindings()
+    check(_b.ptt_key == "f8" and _b.toggle_session == "<ctrl>+<alt>+t"
+          and _b.toggle_window == "<ctrl>+<alt>+l",
+          f"the user's bindings are kept when the session hotkey is Ctrl+Alt+T ({_b})")
+    check(_b.toggle_live_typing == "<ctrl>+<alt>+<shift>+t",
+          f"live typing gets Ctrl+Alt+Shift+T instead ({_b.toggle_live_typing})")
+    check(isinstance(_cm.load_notice, str) and "Ctrl+Alt+Shift+T" in _cm.load_notice
+          and "Ctrl+Alt+T" in _cm.load_notice,
+          f"a notice names the taken and the substitute hotkey ({_cm.load_notice!r})")
+    check(json.loads(_cfg.read_text(encoding="utf-8")).get("hotkey_toggle_live_typing")
+          == "<ctrl>+<alt>+<shift>+t", "the substitute is saved at once")
+    _again = ConfigManager(path=_cfg)
+    check(_again.load_notice is None
+          and _again.bindings().toggle_live_typing == "<ctrl>+<alt>+<shift>+t",
+          f"the next launch keeps the substitute without a notice ({_again.load_notice!r})")
+    _cfg.write_text(json.dumps({"hotkey_toggle_session": "<ctrl>+<alt>+t",
+                                "hotkey_toggle_window": "<ctrl>+<alt>+<shift>+t"}),
+                    encoding="utf-8")
+    _b = ConfigManager(path=_cfg).bindings()
+    check(_b.toggle_session == "<ctrl>+<alt>+t" and _b.toggle_live_typing == "<ctrl>+<alt>+y",
+          f"the next free fallback is used when the first is taken too ({_b})")
+    _cfg.write_text(json.dumps({"ptt_key": "a", "hotkey_toggle_session": "<ctrl>+<alt>+t"}),
+                    encoding="utf-8")
+    _cm = ConfigManager(path=_cfg)
+    check(_cm.bindings() == DEFAULT_BINDINGS and _cm.load_notice is None,
+          "a config whose other hotkeys are invalid still falls back to all defaults")
+    _cfg.write_text(json.dumps({"hotkey_toggle_session": "<ctrl>+<alt>+h"}), encoding="utf-8")
+    check(ConfigManager(path=_cfg).load_notice is None,
+          "an upgrade without a clash gets Ctrl+Alt+T and no notice")
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} FAILURE(S):")

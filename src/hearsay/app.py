@@ -217,6 +217,10 @@ class HearsayApp:
         )
         tray_thread = threading.Thread(target=self._tray.run, daemon=True, name="TrayIcon")
         tray_thread.start()
+        if self._config_manager.load_notice:
+            # E.g. upgrading moved the live-typing hotkey off a taken Ctrl+Alt+T.
+            # Give the tray icon a moment to appear before a notification.
+            safe_after(self._root, 3000, self._tray.notify, self._config_manager.load_notice)
 
         self._window = MainWindow(
             self._root,
