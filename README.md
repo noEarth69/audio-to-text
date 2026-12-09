@@ -112,12 +112,13 @@ Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anyw
 Live typing types system audio -- never your microphone -- into whichever window has focus, as ordinary keystrokes. Turn it on with the **Live typing** switch in the main window, **Ctrl+Alt+T** (see [Hotkeys](#hotkeys)), or the **Live typing** item in the tray menu. All three always show the same state, and every change shows a tray notification. Then click into the window you want the text in (Notepad, a chat box, a document...).
 
 - Each utterance is typed once the speaker pauses (at least every ~15 s for a non-stop speaker), into whichever window has focus at that moment, so the text follows you between apps. Text already typed is never rewritten.
+- An utterance that has started typing is always typed to the end, so no half-typed fragment is left behind. Only utterances that haven't started yet can be dropped.
 - Live typing never presses Enter, so it can't send a chat message, submit a form, or run a terminal command. Line breaks and tabs become spaces, and each utterance ends with a single space. Any language and characters Whisper produces (accents, CJK, emoji) are typed as-is.
 - Text goes out as keystrokes, not through the clipboard, and can't trigger Hearsay's own hotkeys or push-to-talk.
 - It works without a recording session. What it hears shows up in the main window's live transcript as **Remote**, but nothing is written to disk.
 - **During a System session** it keeps typing from the session, and the transcript holds only speech from after the session started. When the session stops, live typing carries on.
 - **Starting a Mic or Both session** switches it off with a notice, and it stays off afterwards. It can't be turned on during such a session, so your own voice is never typed live.
-- **Push-to-talk wins:** while you hold Right Ctrl, only your dictation is pasted. System speech that overlaps the hold, even partly, is dropped. Speech that ended before you pressed the key is still typed, and typing resumes after the paste.
+- **Push-to-talk wins:** while you hold Right Ctrl, only your dictation is pasted. System speech that overlaps the hold, even partly, is dropped unless it had already started typing. An utterance that was mid-typing when you pressed finishes after you release, before the paste. Speech that ended before you pressed the key is still typed, and typing resumes after the paste.
 - It is always off when Hearsay starts. If you turn it on while the model is still loading, the status line says *Live typing waits for the model…* and typing starts once it loads. If system-audio capture fails, it switches off with a notice.
 - Logs record only how many characters were typed, never the words.
 
@@ -125,9 +126,11 @@ Known limits:
 
 - **Windows running as administrator get nothing, and no error is shown.** Windows blocks typed input from a normal app into an elevated one.
 - **Holding a key delays typing.** Typing waits until no key is held, so it never mixes with your own keystrokes or shortcuts, then catches up in order.
-- **Nothing is typed while a Hearsay window has focus.** Speech that arrives then is dropped, not saved for later.
+- **Nothing is typed while a Hearsay window has focus.** Speech that arrives then is dropped, not saved for later. An utterance already part-typed pauses instead, and the rest is typed into whichever window has focus next.
 - **There's a gap of about 1 s at System session start and stop**, while capture hands over. The utterance in progress at that moment is cut.
-- **Push-to-talk drops overlapping system speech.** Anything said on the system side while you hold the key is not typed.
+- **Push-to-talk drops overlapping system speech.** Anything said on the system side while you hold the key is not typed, unless it had already started typing.
+- **Switching live typing off finishes the current utterance first.** Text can keep typing for a few seconds (at most one utterance) after you turn it off.
+- **A paste waits at most 10 s for an utterance being typed.** If it is still unfinished then (say, a key is held down), the paste goes ahead and lands inside it.
 - **An older system utterance can land after a dictation.** If it finishes transcribing after the dictation's paste, it is typed after the pasted text.
 
 ### Hotkeys

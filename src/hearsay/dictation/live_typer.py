@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 HOLD_MEMORY_S = 60.0
 # Longest typing waits after a release for the dictation's paste (s).
 PASTE_WAIT_S = 10.0
+# Longest a dictation's paste waits for a part-typed utterance to finish (s).
+STARTED_WAIT_S = 10.0
 
 
 def format_live_text(text: str) -> str:
@@ -68,8 +70,12 @@ class LiveTyper(StoppableThread):
     Text goes out one character at a time, ``char_gap_s`` apart: many apps
     (Windows 11 Notepad among them) drop or blank characters when a whole
     utterance arrives as one input burst. The gates are checked before every
-    character, so a key press pauses typing mid-utterance and switching off
-    or focusing Hearsay stops it within a character.
+    character, so a key press pauses typing mid-utterance.
+
+    Finish what's started: once an utterance's first character is typed, it
+    is typed to the end, so no fragment without its trailing space is ever
+    left in the target window. Every drop below (switching off, Hearsay
+    focus, push-to-talk) skips only utterances that haven't started.
 
     Pure apart from its injected dependencies, so it unit-tests with fakes:
 
@@ -78,21 +84,26 @@ class LiveTyper(StoppableThread):
         any_key_held: Whether any keyboard key is physically down. Typing
             waits until none is, so injected text never mixes with the user's
             own keystrokes or shortcuts.
-        hearsay_focused: Whether a Hearsay window has focus. The rest of an
-            utterance due while one does is dropped (and logged), never typed
-            later.
+        hearsay_focused: Whether a Hearsay window has focus. While one does,
+            nothing is typed: queued utterances not yet started are dropped
+            (and logged), never typed later, and a started one pauses until
+            focus moves to another window.
         clock: Monotonic time.
 
     Push-to-talk wins: ``dictation_started()`` / ``dictation_finished()``
     (from the dictation controller's capture callbacks) mark a hold, and any
-    system utterance whose span overlaps it is dropped, even one only partly
-    inside, or partly typed. Speech that ended before the press is still
+    system utterance not yet started whose span overlaps it is dropped, even
+    one only partly inside. Speech that ended before the press is still
     typed. This filters what is typed; capture never stops. With nothing
     offered they only record the hold. After a submitted dictation, typing
     also waits for ``dictation_pasted()`` (at most ``PASTE_WAIT_S``), so
-    text queued meanwhile follows the paste instead of splitting it.
+    text queued meanwhile follows the paste instead of splitting it. A
+    started utterance is exempt: it finishes once the keys are up, and the
+    paste waits for it via ``wait_for_started()`` (at most
+    ``STARTED_WAIT_S``).
 
-    ``offer()``, ``clear()`` and the dictation calls are thread-safe.
+    ``offer()``, ``clear()``, ``wait_for_started()`` and the dictation calls
+    are thread-safe.
     ``pump()`` is one step (the thread's loop calls it; tests call it
     directly). Logs record text lengths only, never the words.
     """
@@ -114,6 +125,8 @@ class LiveTyper(StoppableThread):
         self._poll_s = poll_s
         self._char_gap_s = char_gap_s
         self._lock = threading.Lock()
+        # Notified when the head item leaves the queue (wait_for_started).
+        self._head_done = threading.Condition(self._lock)
         self._queue: collections.deque[_Item] = collections.deque()
         self._wake = threading.Event()
         # Push-to-talk: the pending press's start, and finished holds, kept
@@ -135,8 +148,8 @@ class LiveTyper(StoppableThread):
             self._pending_start = started_at
 
     def dictation_finished(self, dictation: Dictation | None) -> None:
-        """The push-to-talk capture ended: drop every queued item whose span
-        overlaps the hold and release the rest. The hold is the dictation's
+        """The push-to-talk capture ended: drop every queued item not yet
+        started whose span overlaps the hold and release the rest. The hold is the dictation's
         ``started``..``ended``, or press time to now for None (a tap, cancel
         or empty capture). It is remembered for ``HOLD_MEMORY_S`` so a result
         still being transcribed is dropped when offered. Without a press
@@ -158,7 +171,8 @@ class LiveTyper(StoppableThread):
                 end = self._clock()
             self._forget_old_holds()
             self._holds.append(_Hold(start, end))
-            kept = [item for item in self._queue if not self._overlaps_hold(item)]
+            kept = [item for item in self._queue
+                    if item.typed or not self._overlaps_hold(item)]
             dropped = len(self._queue) - len(kept)
             self._queue = collections.deque(kept)
         if dropped:
@@ -222,12 +236,9 @@ class LiveTyper(StoppableThread):
         self._wake.set()
 
     def clear(self) -> None:
-        """Discard everything queued, including the rest of an utterance
-        being typed (live typing switched off). A character already on its
-        way may still land."""
-        with self._lock:
-            dropped = len(self._queue)
-            self._queue.clear()
+        """Discard everything queued (live typing switched off), except an
+        utterance already being typed: that one finishes, then typing stops."""
+        dropped = self._drop_unstarted()
         if dropped:
             log.info("Live typing: cleared %d queued item(s)", dropped)
 
@@ -239,17 +250,20 @@ class LiveTyper(StoppableThread):
             if not self._queue:
                 return False
             item = self._queue[0]
-            if self._pending_start is not None and item.end >= self._pending_start:
-                return False
-            if self._waiting_for_paste():
-                return False
+            # A started item never waits on push-to-talk: the paste waits
+            # for it instead (wait_for_started).
+            if not item.typed:
+                if self._pending_start is not None and item.end >= self._pending_start:
+                    return False
+                if self._waiting_for_paste():
+                    return False
         if self._any_key_held():
             return False
         if self._hearsay_focused():
-            self._finish(item)
-            log.info("Live typing: Hearsay has focus; dropped %d characters",
-                     len(item.text) - item.typed)
-            return True
+            dropped = self._drop_unstarted()
+            if dropped:
+                log.info("Live typing: Hearsay has focus; dropped %d item(s)", dropped)
+            return False
         char = item.text[item.typed]
         try:
             self._send_text(char)
@@ -264,11 +278,33 @@ class LiveTyper(StoppableThread):
             log.info("Live typing: typed %d characters", item.typed)
         return True
 
+    def _drop_unstarted(self) -> int:
+        """Drop every queued item not yet started; the started one (only
+        ever the head) stays, so no fragment is left behind. Returns how
+        many were dropped."""
+        with self._lock:
+            kept = [item for item in self._queue if item.typed]
+            dropped = len(self._queue) - len(kept)
+            self._queue = collections.deque(kept)
+        return dropped
+
     def _finish(self, item: _Item) -> None:
         """Remove *item* from the head of the queue (unless clear() already did)."""
         with self._lock:
             if self._queue and self._queue[0] is item:
                 self._queue.popleft()
+                self._head_done.notify_all()
+
+    def wait_for_started(self, timeout: float = STARTED_WAIT_S) -> None:
+        """Block until no utterance is part-typed, so a dictation's paste
+        never lands inside one. Returns at once if none is; gives up
+        (logged) after *timeout*, e.g. while a key stays held."""
+        with self._head_done:
+            if not self._head_done.wait_for(
+                    lambda: self.stopped() or not (self._queue and self._queue[0].typed),
+                    timeout):
+                log.warning("Live typing: utterance still being typed after %.0f s; "
+                            "pasting anyway", timeout)
 
     def run(self) -> None:
         while not self.stopped():
@@ -287,3 +323,5 @@ class LiveTyper(StoppableThread):
     def stop(self) -> None:
         super().stop()
         self._wake.set()
+        with self._head_done:
+            self._head_done.notify_all()  # a waiting paste goes ahead
