@@ -16,9 +16,10 @@ No API calls, no cloud services -- everything runs on your machine.
 - **System audio capture** -- record what your speakers play (YouTube, Teams, podcasts, etc.) via WASAPI loopback
 - **Microphone capture** -- record from your mic, or capture both sources together
 - **Speaker-source labels** -- transcripts mark every switch between **Remote** (system audio) and **Local** (microphone) speech with a bold label, so conversations read like a dialogue
-- **Main window** -- Start/Stop button, audio source selector, and a live transcript that fills in as you record
+- **Main window** -- Start/Stop button, audio source selector, Live typing switch, and a live transcript that fills in as you record
 - **Push-to-talk dictation** -- hold **Right Ctrl** in any application, speak, release: the text is pasted at your cursor
-- **Global hotkeys** -- **Ctrl+Alt+H** starts/stops a session and **Ctrl+Alt+L** shows/hides the window from any application; all hotkeys can be changed in Settings
+- **Live typing** -- types what your speakers play (a video, a call, a lecture) into whichever window has focus, one finished sentence at a time, with or without a recording session
+- **Global hotkeys** -- **Ctrl+Alt+H** starts/stops a session, **Ctrl+Alt+L** shows/hides the window, and **Ctrl+Alt+T** turns live typing on/off from any application; all hotkeys can be changed in Settings
 - **Local AI** -- uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (CTranslate2), no internet required after model download
 - **GPU + CPU** -- auto-detects NVIDIA GPU; works on CPU with INT8 quantization
 - **Markdown output** -- date-stamped `.md` transcripts saved to your chosen directory
@@ -104,6 +105,29 @@ Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anyw
 - **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While Right Ctrl is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
 - **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
 
+### Live typing
+
+Live typing types system audio -- never your microphone -- into whichever window has focus, as ordinary keystrokes. Turn it on with the **Live typing** switch in the main window, **Ctrl+Alt+T** (see [Hotkeys](#hotkeys)), or the **Live typing** item in the tray menu. All three always show the same state, and every change shows a tray notification. Then click into the window you want the text in (Notepad, a chat box, a document...).
+
+- Each utterance is typed once the speaker pauses (at least every ~15 s for a non-stop speaker), into whichever window has focus at that moment, so the text follows you between apps. Text already typed is never rewritten.
+- Live typing never presses Enter, so it can't send a chat message, submit a form, or run a terminal command. Line breaks and tabs become spaces, and each utterance ends with a single space. Any language and characters Whisper produces (accents, CJK, emoji) are typed as-is.
+- Text goes out as keystrokes, not through the clipboard, and can't trigger Hearsay's own hotkeys or push-to-talk.
+- It works without a recording session. What it hears shows up in the main window's live transcript as **Remote**, but nothing is written to disk.
+- **During a System session** it keeps typing from the session, and the transcript holds only speech from after the session started. When the session stops, live typing carries on.
+- **Starting a Mic or Both session** switches it off with a notice, and it stays off afterwards. It can't be turned on during such a session, so your own voice is never typed live.
+- **Push-to-talk wins:** while you hold Right Ctrl, only your dictation is pasted. System speech that overlaps the hold, even partly, is dropped. Speech that ended before you pressed the key is still typed, and typing resumes after the paste.
+- It is always off when Hearsay starts. If you turn it on while the model is still loading, the status line says *Live typing waits for the model…* and typing starts once it loads. If system-audio capture fails, it switches off with a notice.
+- Logs record only how many characters were typed, never the words.
+
+Known limits:
+
+- **Windows running as administrator get nothing, and no error is shown.** Windows blocks typed input from a normal app into an elevated one.
+- **Holding a key delays typing.** Typing waits until no key is held, so it never mixes with your own keystrokes or shortcuts, then catches up in order.
+- **Nothing is typed while a Hearsay window has focus.** Speech that arrives then is dropped, not saved for later.
+- **There's a gap of about 1 s at System session start and stop**, while capture hands over. The utterance in progress at that moment is cut.
+- **Push-to-talk drops overlapping system speech.** Anything said on the system side while you hold the key is not typed.
+- **An older system utterance can land after a dictation.** If it finishes transcribing after the dictation's paste, it is typed after the pasted text.
+
 ### Hotkeys
 
 These work while any other application has focus:
@@ -113,6 +137,7 @@ These work while any other application has focus:
 | **Right Ctrl** (hold) | Push-to-talk dictation |
 | **Ctrl+Alt+H** | Start / stop a session (same as the window's Start/Stop; uses the source selected in the window) |
 | **Ctrl+Alt+L** | Show / hide the main window (a window hidden behind other apps is brought to the front) |
+| **Ctrl+Alt+T** | Live typing on / off (same as the window's Live typing switch and the tray item) |
 
 To change one, open **Settings > Hotkeys**, click its field, and press the new key or combination (**Esc** cancels). The change takes effect when you press **Save** -- no restart needed. Push-to-talk needs a key that types nothing while held: Right/Left Ctrl, Alt or Shift, an F-key, Pause, Scroll Lock, Insert or Menu. Combinations need two modifiers (e.g. Ctrl+Alt, Ctrl+Shift) so they don't double as an app shortcut like Ctrl+C or Alt+F4; Windows-key combinations, Ctrl+Alt+Del and Ctrl+Shift+Esc are refused, as is a binding another hotkey already uses. Hotkeys are observed, not swallowed, so the focused app sees the keys too. **Left Ctrl + Right Alt** counts as AltGr (it is on many keyboard layouts), not as Ctrl+Alt -- use Left Alt or Right Ctrl for Ctrl+Alt combinations.
 
