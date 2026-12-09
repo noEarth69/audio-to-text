@@ -1236,6 +1236,7 @@ class _Keys:
         self.router = KeyRouter(
             self, on_toggle_session=lambda: self.events.append("session"),
             on_toggle_window=lambda: self.events.append("window"),
+            on_toggle_live_typing=lambda: self.events.append("live typing"),
             bindings=bindings, is_down=(self.physical.__contains__ if resync else None),
         )
 

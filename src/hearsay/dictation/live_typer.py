@@ -25,6 +25,9 @@ HOLD_MEMORY_S = 60.0
 PASTE_WAIT_S = 10.0
 # Longest a dictation's paste waits for a part-typed utterance to finish (s).
 STARTED_FINISH_WAIT_S = 10.0
+# Most early paste reports kept. Each is normally consumed at once; the cap
+# bounds odd ones (a repeat, or one arriving after the paste wait gave up).
+_PASTED_EARLY_MAX = 8
 
 
 def format_live_text(text: str) -> str:
@@ -37,7 +40,7 @@ def format_live_text(text: str) -> str:
 
 
 @dataclass
-class _Item:
+class _QueuedUtterance:
     """One utterance waiting to be typed; its span is in monotonic seconds.
     ``started`` is set (under the lock) as its first character is claimed;
     from then on it is typed to the end. ``typed`` counts the characters
@@ -132,7 +135,7 @@ class LiveTyper(StoppableThread):
         self._lock = threading.Lock()
         # Notified when the head item leaves the queue (wait_for_started_to_finish).
         self._head_done = threading.Condition(self._lock)
-        self._queue: collections.deque[_Item] = collections.deque()
+        self._queue: collections.deque[_QueuedUtterance] = collections.deque()
         self._wake = threading.Event()
         # Push-to-talk: the pending press's start, and finished holds, kept
         # HOLD_MEMORY_S past their end.
@@ -189,9 +192,7 @@ class LiveTyper(StoppableThread):
             if not _remove(self._unpasted, dictation):
                 if not any(d is dictation for d in self._pasted_early):
                     self._pasted_early.append(dictation)
-                    # Normally consumed at once; bound it against odd reports
-                    # (a repeat, or one arriving after the timeout).
-                    del self._pasted_early[:-8]
+                    del self._pasted_early[:-_PASTED_EARLY_MAX]
         self._wake.set()
 
     def _waiting_for_paste(self) -> bool:
@@ -210,7 +211,7 @@ class LiveTyper(StoppableThread):
         cutoff = self._clock() - HOLD_MEMORY_S
         self._holds = [hold for hold in self._holds if hold.end >= cutoff]
 
-    def _overlaps_hold(self, item: _Item) -> bool:
+    def _overlaps_hold(self, item: _QueuedUtterance) -> bool:
         """Whether *item*'s span overlaps a remembered hold. Call with the
         lock held."""
         return any(item.start <= hold.end and item.end >= hold.start for hold in self._holds)
@@ -227,7 +228,7 @@ class LiveTyper(StoppableThread):
             return
         start = origin + result.window_start
         end = start + (result.segments[-1].get("end", 0.0) if result.segments else 0.0)
-        item = _Item(text, start, end)
+        item = _QueuedUtterance(text, start, end)
         with self._lock:
             self._forget_old_holds()
             if self._overlaps_hold(item):
@@ -237,7 +238,7 @@ class LiveTyper(StoppableThread):
             self._insert_by_start(item)
         self._wake.set()
 
-    def _insert_by_start(self, item: _Item) -> None:
+    def _insert_by_start(self, item: _QueuedUtterance) -> None:
         """Queue *item* in start-time order (ties keep arrival order), but
         never ahead of a started item. A System session's last results are
         offered only once its teardown drains, so newer speech from the
@@ -299,7 +300,7 @@ class LiveTyper(StoppableThread):
             log.info("Live typing: typed %d characters", item.typed)
         return True
 
-    def _drop_unstarted_where(self, drop: Callable[[_Item], bool]) -> int:
+    def _drop_unstarted_where(self, drop: Callable[[_QueuedUtterance], bool]) -> int:
         """Drop every queued item not yet started that *drop* accepts; a
         started one (only ever the head) stays, so no fragment is left
         behind. Returns how many were dropped. Call with the lock held."""
@@ -308,7 +309,7 @@ class LiveTyper(StoppableThread):
         self._queue = collections.deque(kept)
         return dropped
 
-    def _finish(self, item: _Item) -> None:
+    def _finish(self, item: _QueuedUtterance) -> None:
         """Remove *item* from the head of the queue (unless clear() already did)."""
         with self._lock:
             if self._queue and self._queue[0] is item:

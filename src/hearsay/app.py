@@ -7,6 +7,8 @@ import os
 import queue
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import customtkinter as ctk
 
@@ -83,13 +85,42 @@ def _stop_and_join(recorder: AudioRecorder) -> None:
         )
 
 
-def _live_origin(recorder: AudioRecorder | None) -> float | None:
-    """The capture origin *recorder*'s results are typed against, or None
-    when they must not be typed: only system-only capture feeds live typing
-    (the standalone capture, or a System session)."""
+@dataclass(frozen=True)
+class _LiveTarget:
+    """Where a recorder's results may be typed: against its capture
+    *origin*, and only while live typing is still in generation *gen*."""
+
+    origin: float
+    gen: int
+
+
+def _live_target(recorder: AudioRecorder | None, gen: int) -> _LiveTarget | None:
+    """The target *recorder*'s results are typed against, or None when they
+    must not be typed: only system-only capture feeds live typing (the
+    standalone capture, or a System session). Also None before its capture
+    begins — it has produced nothing to type yet."""
     if recorder is None or recorder.source != AUDIO_SOURCE_SYSTEM:
         return None
-    return recorder.capture_origin
+    origin = recorder.capture_origin
+    return None if origin is None else _LiveTarget(origin, gen)
+
+
+@dataclass
+class _EndedSession:
+    """What a stopped session's background teardown finishes off."""
+
+    recorder: AudioRecorder | None
+    session: WorkerSession | None
+    writer: MarkdownWriter | None
+    start_time: float | None
+    results: queue.Queue
+    holds_mic: bool  # the session acquire()d the mic service
+    live_gen: int  # the live-typing generation at stop
+
+    def live_target(self) -> _LiveTarget | None:
+        """Where its drained results may still be typed (read once the
+        recorder has exited, so its capture origin is final)."""
+        return _live_target(self.recorder, self.live_gen)
 
 
 class _LiveCapture:
@@ -101,6 +132,36 @@ class _LiveCapture:
         self.session = session
         self.results = results
         self.recorder: AudioRecorder | None = None
+
+    def start_recorder(self, loopback_device_name: str | None,
+                       on_failed: Callable[[object], None]) -> None:
+        """Start the system-audio recorder. *on_failed(reason)* is called
+        from its thread if it fails or loses system audio."""
+        self.recorder = AudioRecorder(
+            on_utterance=self.session.submit_utterance,
+            source=AUDIO_SOURCE_SYSTEM,
+            loopback_device_name=loopback_device_name,
+            on_fatal=on_failed,
+            on_source_lost=lambda source: on_failed(f"{source} lost"),
+            # No no-audio handler: silence just means nothing to type.
+        )
+        self.recorder.start()
+
+    def recorder_died(self) -> bool:
+        """Whether the started recorder's thread has exited unexpectedly."""
+        return self.recorder is not None and not self.recorder.is_alive()
+
+    def live_target(self, gen: int) -> _LiveTarget | None:
+        return _live_target(self.recorder, gen)
+
+    def shut_down(self, release_devices: Callable[[], None]) -> None:
+        """Blocking (call off the main thread): join the recorder, release
+        the devices, then close the worker session, dropping what it still
+        produces."""
+        if self.recorder is not None:
+            _stop_and_join(self.recorder)
+        release_devices()
+        self.session.close(timeout=30)
 
 
 class HearsayApp:
@@ -350,7 +411,7 @@ class HearsayApp:
             self._set_status(f"Recording... {notice}")
             if self._tray:
                 self._tray.notify(notice)
-        elif self._worker is not None and self._worker.loaded:
+        elif self._model_loaded():
             self._set_status(f"{'Live typing on' if self._live_typing else 'Ready'} — {notice}")
         self._maybe_bluetooth_tip()
 
@@ -432,13 +493,24 @@ class HearsayApp:
         if self._window and not self._quitting:
             self._window.toggle()
 
+    def _model_loaded(self) -> bool:
+        """Whether the transcription model is ready (any thread)."""
+        worker = self._worker
+        return worker is not None and worker.loaded
+
+    def _idle_status(self) -> str:
+        """The status line outside a session, by live typing and the model."""
+        loaded = self._model_loaded()
+        if self._live_typing:
+            return _LIVE_TYPING_ON_STATUS if loaded else _LIVE_TYPING_WAITS_STATUS
+        return "Ready" if loaded else "Loading model..."
+
     def _can_dictate(self) -> bool:
         """Key-listener thread: may a push-to-talk press start a capture?
 
         Only with a loaded model; during a session too.
         """
-        worker = self._worker
-        return not self._quitting and worker is not None and worker.loaded
+        return not self._quitting and self._model_loaded()
 
     def _on_ptt_capture_start(self, started_at: float) -> None:
         """Key-listener thread: hold back live typing (push-to-talk wins), and
@@ -489,15 +561,14 @@ class HearsayApp:
     def _on_model_loaded(self) -> None:
         log.info("Model ready")
         self._model_failed = False
-        if self._live_typing and not self._recording:
-            if self._live_capture is None:
-                # Switched on while the model was loading: start typing now.
-                # (After a reload from Settings the capture is already running.)
-                log.info("Model ready: live typing starts")
-                self._start_live_capture(self._live_gen)
-            self._set_status(_LIVE_TYPING_ON_STATUS)
-        elif not self._recording:
-            self._set_status("Ready")
+        if self._recording:
+            return
+        if self._live_typing and self._live_capture is None:
+            # Switched on while the model was loading: start typing now.
+            # (After a reload from Settings the capture is already running.)
+            log.info("Model ready: live typing starts")
+            self._start_live_capture(self._live_gen)
+        self._set_status(self._idle_status())
 
     def _on_model_failed(self, exc: Exception) -> None:
         log.error("Model failed to load: %s", exc)
@@ -670,6 +741,21 @@ class HearsayApp:
 
         threading.Thread(target=wait, daemon=True, name=name).start()
 
+    def _begin_device_release(self) -> Callable[[], None]:
+        """Main thread, as a recorder (a session's or live typing's) stops:
+        whichever recorder starts next waits until the returned function is
+        called. Call it off the main thread once the stopping recorder has
+        exited; it first waits (up to 60 s) for whoever held the devices
+        before — a capture stopped before its recorder started still has to."""
+        previous, released = self._devices_released, threading.Event()
+        self._devices_released = released
+
+        def release_devices() -> None:
+            previous.wait(timeout=60)
+            released.set()
+
+        return release_devices
+
     def _start_recorder(self, session_gen: int, session: WorkerSession, source: str) -> None:
         """Main thread: start the session's recorder unless it was cancelled."""
         if not self._recording or self._session_gen != session_gen:
@@ -694,8 +780,9 @@ class HearsayApp:
             self._tray.set_recording(True)
         if self._window:
             self._window.set_busy(False)
-        loading = self._worker is not None and not self._worker.loaded
-        self._set_status("Recording... (model still loading)" if loading else "Recording...")
+        # A session only starts with the worker running (_start_recording).
+        self._set_status("Recording..." if self._model_loaded()
+                         else "Recording... (model still loading)")
         self._poll_transcripts()
         # Watchdog: catch a recorder that dies without reporting
         self._watch_recorder(self._recorder)
@@ -787,11 +874,12 @@ class HearsayApp:
             self._window.set_busy(False)
         self._set_status("Saving...")
 
-        previous, released = self._devices_released, threading.Event()
-        self._devices_released = released
-        args = (self._recorder, self._session, self._writer,
-                self._recording_start_time, self._transcript_queue, final_status,
-                released, self._session_holds_mic, previous, self._live_gen)
+        ended = _EndedSession(
+            recorder=self._recorder, session=self._session, writer=self._writer,
+            start_time=self._recording_start_time, results=self._transcript_queue,
+            holds_mic=self._session_holds_mic, live_gen=self._live_gen,
+        )
+        release_devices = self._begin_device_release()
         self._session_holds_mic = False
         self._recorder = None
         self._session = None
@@ -800,61 +888,45 @@ class HearsayApp:
 
         self._teardown_thread = threading.Thread(
             target=self._teardown_recording,
-            args=args,
+            args=(ended, release_devices, final_status),
             daemon=True,
             name="RecordingTeardown",
         )
         self._teardown_thread.start()
 
-        if (self._live_typing and not self._quitting
-                and self._worker is not None and self._worker.loaded):
+        if self._live_typing and not self._quitting and self._model_loaded():
             # Still on after a System session: the standalone capture takes
             # over once the session's recorder has released the devices.
             # (Still loading, _on_model_loaded starts it instead.)
             log.info("Session stopped: live typing resumes its own capture")
             self._start_live_capture(self._live_gen)
 
-    def _teardown_recording(
-        self,
-        recorder: AudioRecorder | None,
-        session: WorkerSession | None,
-        writer: MarkdownWriter | None,
-        start_time: float | None,
-        transcript_queue: queue.Queue,
-        final_status: str = "Idle",
-        devices_released: threading.Event | None = None,
-        holds_mic: bool = False,
-        previous_release: threading.Event | None = None,
-        live_gen: int = 0,
-    ) -> None:
+    def _teardown_recording(self, ended: _EndedSession,
+                            release_devices: Callable[[], None],
+                            final_status: str = "Idle") -> None:
         """Blocking recording teardown — runs on a background thread."""
         # 1. Stop the recorder first so it flushes its in-progress utterances to the
         #    worker. Keep waiting until the thread has actually exited —
         #    starting the next session while it still holds the loopback
         #    device is what crashed new recorders in the past.
-        if recorder:
-            _stop_and_join(recorder)
-        if holds_mic:
+        if ended.recorder:
+            _stop_and_join(ended.recorder)
+        if ended.holds_mic:
             self._mic_service.release()
-        if devices_released is not None:
-            # A session stopped before its recorder started still waits for
-            # whoever held the devices before it (e.g. live typing's capture).
-            if previous_release is not None:
-                previous_release.wait(timeout=60)
-            devices_released.set()
+        release_devices()
 
         # 2. Wait for this session's queued + in-flight transcription. The
         #    worker itself keeps running (model stays loaded). Generous
         #    timeout so CPU transcription can finish.
-        if session and not session.close(timeout=120):
+        if ended.session and not ended.session.close(timeout=120):
             log.warning("Transcription for the session did not finish within 120s")
 
         # 3. Drain results that arrived after polling stopped.
-        self._consume_results(transcript_queue, writer, on_main_thread=False,
-                              origin=_live_origin(recorder), live_gen=live_gen)
+        writer = ended.writer
+        self._consume_results(ended.results, writer, ended.live_target(), on_main_thread=False)
 
         # 4. Finalize the transcript.
-        duration = time.time() - start_time if start_time else None
+        duration = time.time() - ended.start_time if ended.start_time else None
         if writer:
             path = writer.finalize(total_duration=duration)
             log.info("Transcript saved to %s", path)
@@ -878,8 +950,7 @@ class HearsayApp:
             self._window.end_session(end_time)
         if not self._recording:
             if final_status == "Idle" and self._live_typing:
-                loaded = self._worker is not None and self._worker.loaded
-                final_status = _LIVE_TYPING_ON_STATUS if loaded else _LIVE_TYPING_WAITS_STATUS
+                final_status = self._idle_status()
             self._set_status(final_status)
 
     def _poll_transcripts(self) -> None:
@@ -887,47 +958,45 @@ class HearsayApp:
         if not self._recording:
             return
 
-        self._consume_results(self._transcript_queue, self._writer, on_main_thread=True,
-                              origin=_live_origin(self._recorder), live_gen=self._live_gen)
+        self._consume_results(self._transcript_queue, self._writer,
+                              _live_target(self._recorder, self._live_gen), on_main_thread=True)
         if self._recording:
             safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_transcripts)
 
     def _consume_results(
         self,
-        transcript_queue: queue.Queue,
+        results: queue.Queue,
         writer: MarkdownWriter | None,
+        live: _LiveTarget | None,
         on_main_thread: bool,
-        origin: float | None = None,
-        live_gen: int = 0,
     ) -> None:
-        """Write every queued final to the transcript; show every result in
-        the window (partials only there, greyed, until their final replaces them),
-        and offer it to live typing (*origin*: the session's capture origin,
-        *live_gen*: the live-typing generation the results belong to)."""
+        """Write every queued final to the transcript (*writer* None: never
+        written); show every result in the window (partials only there,
+        greyed, until their final replaces them), and offer it to live typing
+        at *live* (None: not typed)."""
         try:
             while True:
-                result = transcript_queue.get_nowait()
+                result = results.get_nowait()
                 if writer and not result.is_partial:
                     writer.append(result)
                 if on_main_thread:
                     self._show_result(result)
-                    self._offer_live(result, origin, live_gen)
+                    self._offer_live(result, live)
                 else:
                     safe_after(self._root, 0, self._show_result, result)
-                    safe_after(self._root, 0, self._offer_live, result, origin, live_gen)
+                    safe_after(self._root, 0, self._offer_live, result, live)
         except queue.Empty:
             pass
 
-    def _offer_live(self, result: TranscriptionResult, origin: float | None,
-                    live_gen: int) -> None:
+    def _offer_live(self, result: TranscriptionResult, live: _LiveTarget | None) -> None:
         """Main thread: offer a result to the typer while live typing is still
-        on in generation *live_gen*. Checked here, on the main thread, so a
+        on in *live*'s generation. Checked here, on the main thread, so a
         result drained after live typing was switched off — even if it was
-        switched back on since — is never typed. *origin* None: not typed."""
+        switched back on since — is never typed. *live* None: not typed."""
         typer = self._live_typer
-        if (self._live_typing and live_gen == self._live_gen
-                and typer is not None and origin is not None):
-            typer.offer(result, origin)
+        if (live is not None and self._live_typing and live.gen == self._live_gen
+                and typer is not None):
+            typer.offer(result, live.origin)
 
     # ── Live typing (main thread) ──────────────────────────────────
 
@@ -999,8 +1068,7 @@ class HearsayApp:
             self._live_typer.clear()
         self._stop_live_capture()
         if not self._recording:
-            loaded = self._worker is not None and self._worker.loaded
-            self._set_status(final_status or ("Ready" if loaded else "Loading model..."))
+            self._set_status(final_status or self._idle_status())
 
     def _start_live_capture(self, gen: int) -> None:
         """Open a worker session for the standalone capture now; start its
@@ -1015,15 +1083,8 @@ class HearsayApp:
         if gen != self._live_gen or capture is not self._live_capture:
             log.info("Live typing switched off before its capture started")
             return
-        capture.recorder = AudioRecorder(
-            on_utterance=capture.session.submit_utterance,
-            source=AUDIO_SOURCE_SYSTEM,
-            loopback_device_name=self._config.loopback_device_name,
-            on_fatal=lambda exc: self._on_live_capture_fatal(capture, exc),
-            on_source_lost=lambda source: self._on_live_capture_fatal(capture, f"{source} lost"),
-            # No no-audio handler: silence just means nothing to type.
-        )
-        capture.recorder.start()
+        capture.start_recorder(self._config.loopback_device_name,
+                               lambda reason: self._on_live_capture_fatal(capture, reason))
         self._poll_live_capture(capture)
         self._watch_live_recorder(capture)
 
@@ -1032,21 +1093,15 @@ class HearsayApp:
         (system results show as Remote). Never written to disk."""
         if capture is not self._live_capture:
             return
-        origin = _live_origin(capture.recorder)
-        try:
-            while True:
-                result = capture.results.get_nowait()
-                self._offer_live(result, origin, self._live_gen)
-                self._show_result(result)
-        except queue.Empty:
-            pass
+        self._consume_results(capture.results, None, capture.live_target(self._live_gen),
+                              on_main_thread=True)
         safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_live_capture, capture)
 
     def _watch_live_recorder(self, capture: _LiveCapture) -> None:
         """Catch a standalone recorder that dies without reporting."""
         if capture is not self._live_capture or capture.recorder is None:
             return
-        if not capture.recorder.is_alive():
+        if capture.recorder_died():
             log.error("Live typing recorder thread died unexpectedly")
             self._live_capture_failed(capture)
             return
@@ -1072,20 +1127,9 @@ class HearsayApp:
         capture, self._live_capture = self._live_capture, None
         if capture is None:
             return
-        previous, released = self._devices_released, threading.Event()
-        self._devices_released = released
-        recorder = capture.recorder
-
-        def stop() -> None:
-            if recorder is not None:
-                _stop_and_join(recorder)
-            # A capture switched off before its recorder started still waits
-            # for whoever held the devices before it (e.g. a session teardown).
-            previous.wait(timeout=60)
-            released.set()
-            capture.session.close(timeout=30)
-
-        self._live_stop_thread = threading.Thread(target=stop, daemon=True, name="LiveTypingStop")
+        release_devices = self._begin_device_release()
+        self._live_stop_thread = threading.Thread(
+            target=capture.shut_down, args=(release_devices,), daemon=True, name="LiveTypingStop")
         self._live_stop_thread.start()
 
     # ── Window helpers (main thread) ───────────────────────────────

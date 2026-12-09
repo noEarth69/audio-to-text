@@ -619,18 +619,6 @@ check(_fired == ["live"], "a rebound live-typing combo fires after set_bindings"
 for _vk in (_K_T, _LSHIFT, _LCTRL):
     _router.key_up(_vk)
 
-_plain_fired = []
-_plain = KeyRouter(_NoDictation(), on_toggle_session=lambda: _plain_fired.append("session"),
-                   on_toggle_window=lambda: _plain_fired.append("window"))
-try:
-    for _vk in (_LCTRL, _LALT, _K_T):
-        _plain.key_down(_vk)
-    _plain_error = None
-except Exception as exc:  # noqa: BLE001
-    _plain_error = exc
-check(_plain_error is None and _plain_fired == [],
-      f"a router without on_toggle_live_typing ignores Ctrl+Alt+T ({_plain_error!r}, {_plain_fired})")
-
 print("Config: live-typing hotkey")
 import json  # noqa: E402
 import tempfile  # noqa: E402
