@@ -24,7 +24,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from hearsay.constants import AUDIO_SOURCE_MIC, AUDIO_SOURCE_SYSTEM
-from hearsay.dictation.live_typer import LiveTyper, format_live_text
+from hearsay.dictation.live_typer import (
+    PASTE_WAIT_S,
+    STARTED_FINISH_WAIT_S,
+    TRANSCRIBE_WAIT_S,
+    LiveTyper,
+    format_live_text,
+)
 from hearsay.transcription.engine import TranscriptionResult
 
 FAILURES = []
@@ -325,12 +331,59 @@ _d.clock.t = 101.0
 _t.dictation_started(98.0)
 _t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
 _t.offer(result("Stuck?", start=52.0, length=1.0), origin=50.0)
-_d.clock.t = 101.0 + 9.0
+_d.clock.t = 101.0 + TRANSCRIBE_WAIT_S - 1.0
 drain(_t)
-check(_d.text == "", "still waiting for the paste shortly before the timeout")
-_d.clock.t = 101.0 + 11.0
+check(_d.text == "", "still waiting for a slow transcription shortly before its safety net")
+_d.clock.t = 101.0 + TRANSCRIBE_WAIT_S + 1.0
 drain(_t)
-check(_d.text == "Stuck? ", "a paste that never reports back stops blocking after ~10 s")
+check(_d.text == "Stuck? ", "a dictation that never reports back stops blocking typing")
+
+# Review P3: a slow transcription must not use up the wait for the paste.
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 101.0
+_t.dictation_started(98.0)
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.offer(result("Queued.", start=52.0, length=1.0), origin=50.0)  # 102..103
+_d.clock.t = 101.0 + 30.0  # e.g. a long hold on a CPU
+_dx.text = "dictated"
+_t.dictation_transcribed(_dx)
+_d.clock.t += PASTE_WAIT_S - 1.0  # the paste is still waiting for its turn
+drain(_t)
+check(_d.text == "", "after a slow transcription, typing still waits for the paste")
+_t.dictation_pasted(_dx)
+drain(_t)
+check(_d.text == "Queued. ", "typing resumes once the paste reports back")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 101.0
+_t.dictation_started(98.0)
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.offer(result("Stuck?", start=52.0, length=1.0), origin=50.0)
+_d.clock.t = 140.0
+_dx.text = "dictated"
+_t.dictation_transcribed(_dx)
+_d.clock.t = 140.0 + PASTE_WAIT_S + 1.0
+drain(_t)
+check(_d.text == "Stuck? ", "a paste that never reports back stops blocking PASTE_WAIT_S after transcription")
+check(PASTE_WAIT_S > STARTED_FINISH_WAIT_S,
+      "the paste wait outlasts the paste's own wait for a started utterance")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 101.0
+_dx = Dictation(audio=None, started=98.0, ended=101.0, text="dictated")
+_t.dictation_started(98.0)
+_t.dictation_transcribed(_dx)  # the worker finished before the capture-end callback ran
+_t.dictation_finished(_dx)
+_t.offer(result("Stuck?", start=52.0, length=1.0), origin=50.0)
+_d.clock.t = 101.0 + PASTE_WAIT_S + 1.0
+drain(_t)
+check(_d.text == "Stuck? ",
+      "a dictation transcribed before its capture-end callback waits only PASTE_WAIT_S")
 
 _d = FakeDesktop()
 _t = _d.typer()

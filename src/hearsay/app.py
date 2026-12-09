@@ -56,9 +56,6 @@ log = logging.getLogger(__name__)
 
 _LIVE_TYPING_ON_STATUS = "Live typing on — click into the window to type into"
 _LIVE_TYPING_WAITS_STATUS = "Live typing waits for the model…"
-# The config load notice is shown once ever, so it is retried once a second
-# until the tray icon shows; after this many seconds the wait is logged.
-_LOAD_NOTICE_WARN_S = 60
 
 
 def _engine_key(config) -> tuple:
@@ -286,8 +283,8 @@ class HearsayApp:
         tray_thread.start()
         if self._config_manager.load_notice:
             # E.g. upgrading moved the live-typing hotkey off a taken Ctrl+Alt+T.
-            safe_after(self._root, 1000, self._show_load_notice,
-                       self._config_manager.load_notice, 1)
+            # Shown once ever: the tray queues it until its icon shows.
+            self._tray.notify(self._config_manager.load_notice)
 
         self._window = MainWindow(
             self._root,
@@ -424,18 +421,6 @@ class HearsayApp:
         self._refresh_info()
         return route
 
-    def _show_load_notice(self, notice: str, waited_s: int) -> None:
-        """Main thread: show the config load notice, retrying each second
-        until the tray icon can take it or Hearsay quits. The change is
-        already saved and won't be reported again, so it never gives up (at
-        login the taskbar can take a while to appear)."""
-        if self._quitting or self._tray is None or self._tray.notify(notice):
-            return
-        if waited_s == _LOAD_NOTICE_WARN_S:
-            log.warning("Tray icon not shown after %ds; still waiting to show "
-                        "the config notice: %s", waited_s, notice)
-        safe_after(self._root, 1000, self._show_load_notice, notice, waited_s + 1)
-
     def _maybe_bluetooth_tip(self) -> None:
         """Once ever: explain why a Bluetooth headset mic sounds worse."""
         endpoint = self._endpoint
@@ -542,8 +527,11 @@ class HearsayApp:
         """Worker thread: paste the dictation (if it has text) once any
         part-typed live utterance is finished, so the paste never lands
         inside it; then let live typing resume — it waits so typed text
-        can't land mid-paste."""
+        can't land mid-paste. Live typing's wait for the paste restarts
+        here, so a slow transcription doesn't use it up."""
         typer = self._live_typer
+        if typer is not None:
+            typer.dictation_transcribed(dictation)
         self._paster.paste_async(
             dictation.text,
             on_done=(lambda: typer.dictation_pasted(dictation)) if typer is not None else None,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Callable
 
 import pystray
@@ -56,6 +57,10 @@ class SystemTrayIcon:
         self._recording = False
         self._live_typing = False
         self._icon: pystray.Icon | None = None
+        # Notices sent before the icon shows; see notify().
+        self._notices_lock = threading.Lock()
+        self._shown = False
+        self._pending_notices: list[tuple[str, str | None]] = []
 
     def _live_typing_item(self) -> Item:
         return Item("Live typing", lambda: self._on_toggle_live_typing(),
@@ -115,18 +120,39 @@ class SystemTrayIcon:
         if self._icon:
             self._icon.icon = icon_processing()
 
-    def notify(self, message: str, title: str | None = None) -> bool:
-        """Show a Windows toast/balloon notification. False if it couldn't be
-        handed to Windows (the icon isn't showing yet, or the call failed);
-        True doesn't mean it was seen — Windows may have notifications off."""
-        if not (self._icon and self._icon.visible):
-            return False
+    def notify(self, message: str, title: str | None = None) -> None:
+        """Show a Windows toast/balloon notification (any thread).
+
+        Before the icon shows (at login the taskbar can take a while), the
+        notice is queued and shown once it does, so early notices such as a
+        failed model load aren't lost. A notice still queued at quit, or one
+        Windows rejects, is logged. Shown doesn't mean seen: Windows may have
+        notifications off.
+        """
+        with self._notices_lock:
+            if not self._shown:
+                self._pending_notices.append((message, title))
+                return
+        self._send_notice(message, title)
+
+    def _send_notice(self, message: str, title: str | None) -> None:
         try:
             self._icon.notify(message, title or APP_NAME)
         except Exception:
-            log.warning("Tray notification failed", exc_info=True)
-            return False
-        return True
+            log.warning("Tray notification failed: %s", message, exc_info=True)
+
+    def _on_icon_ready(self, icon: pystray.Icon) -> None:
+        """pystray's setup thread: show the icon, then the queued notices."""
+        try:
+            icon.visible = True
+        except Exception:
+            log.warning("Tray icon could not be shown", exc_info=True)
+            return
+        with self._notices_lock:
+            self._shown = True
+            pending, self._pending_notices = self._pending_notices, []
+        for message, title in pending:
+            self._send_notice(message, title)
 
     def run(self) -> None:
         """Start the tray icon (blocking -- run in a daemon thread)."""
@@ -137,10 +163,14 @@ class SystemTrayIcon:
             menu=self._build_menu(),
         )
         log.info("System tray icon started")
-        self._icon.run()
+        self._icon.run(setup=self._on_icon_ready)
 
     def stop(self) -> None:
         """Stop the tray icon."""
+        with self._notices_lock:
+            pending, self._pending_notices = self._pending_notices, []
+        for message, _title in pending:
+            log.warning("Tray icon never showed; notice not shown: %s", message)
         if self._icon:
             self._icon.stop()
             log.info("System tray icon stopped")
