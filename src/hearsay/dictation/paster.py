@@ -71,9 +71,21 @@ class Paster:
                 self._restore(payload, previous)
         return True
 
-    def paste_async(self, text: str | None) -> None:
-        """Paste on a background thread (never blocks the caller)."""
+    def paste_async(self, text: str | None, on_done: Callable[[], None] | None = None) -> None:
+        """Paste on a background thread (never blocks the caller).
+
+        *on_done* runs once the paste is over (after the restore delay, so
+        the target app has had Ctrl+V), whether it pasted, failed, or had
+        nothing to paste (then at once, on the caller's thread)."""
+        def done() -> None:
+            if on_done is not None:
+                try:
+                    on_done()
+                except Exception:
+                    log.error("Paste completion handler failed", exc_info=True)
+
         if not format_paste_text(text):
+            done()
             return
 
         def run() -> None:
@@ -81,6 +93,8 @@ class Paster:
                 self.paste(text)
             except Exception:
                 log.error("Dictation paste failed", exc_info=True)
+            finally:
+                done()
 
         threading.Thread(target=run, daemon=True, name="DictationPaste").start()
 

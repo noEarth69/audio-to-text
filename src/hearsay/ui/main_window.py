@@ -47,8 +47,9 @@ class MainWindow(ctk.CTkToplevel):
     The window never changes its own recording state on click: Start calls
     ``on_start(source)`` and Stop calls ``on_stop()``; the app reports the
     actual state back through :meth:`set_recording`, so the window and the
-    tray can never diverge. Closing the window hides it (withdraw) rather
-    than destroying it. All methods must be called on the Tk main thread.
+    tray can never diverge. The Live typing switch works the same way:
+    ``on_live_typing_toggle(wanted)``, answered by :meth:`set_live_typing`.
+    Closing the window hides it (withdraw) rather than destroying it. All methods must be called on the Tk main thread.
     """
 
     def __init__(
@@ -58,11 +59,14 @@ class MainWindow(ctk.CTkToplevel):
         on_stop: Callable[[], None],
         initial_source: str,
         on_source_change: Callable[[str], None] | None = None,
+        on_live_typing_toggle: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(master)
         self._on_start = on_start
         self._on_stop = on_stop
         self._on_source_change = on_source_change
+        self._on_live_typing_toggle = on_live_typing_toggle
+        self._live_typing = False
         self._recording = False
         self._busy = False
 
@@ -95,6 +99,14 @@ class MainWindow(ctk.CTkToplevel):
             _SOURCE_LABELS.get(initial_source, _SOURCE_LABELS[AUDIO_SOURCE_SYSTEM])
         )
         self._source_selector.pack(side="left")
+
+        # Live typing switch: the app reports the real state via set_live_typing().
+        self._live_typing_switch = ctk.CTkSwitch(
+            top,
+            text="Live typing",
+            command=self._on_live_typing_clicked,
+        )
+        self._live_typing_switch.pack(side="left", padx=(12, 0))
 
         # Push-to-talk indicator (hidden while idle)
         self._ptt_label = ctk.CTkLabel(top, text="", font=("Segoe UI", 12, "bold"))
@@ -196,6 +208,22 @@ class MainWindow(ctk.CTkToplevel):
     def _on_source_selected(self, label: str) -> None:
         if self._on_source_change is not None:
             self._on_source_change(_LABEL_TO_SOURCE.get(label, AUDIO_SOURCE_SYSTEM))
+
+    def _on_live_typing_clicked(self) -> None:
+        wanted = bool(self._live_typing_switch.get())
+        # Show the real state until the app confirms the change, so a refused
+        # toggle snaps back.
+        self.set_live_typing(self._live_typing)
+        if self._on_live_typing_toggle is not None:
+            self._on_live_typing_toggle(wanted)
+
+    def set_live_typing(self, on: bool) -> None:
+        """Reflect the app's actual live-typing state on the switch."""
+        self._live_typing = on
+        if on:
+            self._live_typing_switch.select()
+        else:
+            self._live_typing_switch.deselect()
 
     def _refresh_controls(self) -> None:
         self._toggle_btn.configure(

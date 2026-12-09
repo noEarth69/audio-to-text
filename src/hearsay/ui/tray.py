@@ -29,6 +29,9 @@ class SystemTrayIcon:
         on_open_settings: Callback() to open the settings window.
         on_open_output_dir: Callback() to open the output directory.
         on_quit: Callback() to quit the application.
+        on_toggle_live_typing: Callback() to flip live typing on/off (optional;
+            without it the menus have no Live typing item). The item's check
+            mark shows the state last passed to ``set_live_typing``.
     """
 
     def __init__(
@@ -40,6 +43,7 @@ class SystemTrayIcon:
         on_open_output_dir: Callable[[], None],
         on_open_about: Callable[[], None],
         on_quit: Callable[[], None],
+        on_toggle_live_typing: Callable[[], None] | None = None,
     ) -> None:
         self._on_start_recording = on_start_recording
         self._on_stop_recording = on_stop_recording
@@ -48,13 +52,22 @@ class SystemTrayIcon:
         self._on_open_output_dir = on_open_output_dir
         self._on_open_about = on_open_about
         self._on_quit = on_quit
+        self._on_toggle_live_typing = on_toggle_live_typing
         self._recording = False
+        self._live_typing = False
         self._icon: pystray.Icon | None = None
+
+    def _live_typing_items(self) -> list:
+        if self._on_toggle_live_typing is None:
+            return []
+        return [Item("Live typing", lambda: self._on_toggle_live_typing(),
+                     checked=lambda _item: self._live_typing)]
 
     def _build_menu(self) -> pystray.Menu:
         if self._recording:
             return pystray.Menu(
                 Item("Stop Recording", lambda: self._on_stop_recording()),
+                *self._live_typing_items(),
                 pystray.Menu.SEPARATOR,
                 Item("Show window", lambda: self._on_show_window()),
                 Item("Open Transcripts Folder", lambda: self._on_open_output_dir()),
@@ -72,6 +85,7 @@ class SystemTrayIcon:
                     Item("Both", lambda: self._start(AUDIO_SOURCE_BOTH)),
                 ),
             ),
+            *self._live_typing_items(),
             pystray.Menu.SEPARATOR,
             Item("Show window", lambda: self._on_show_window()),
             Item("Open Transcripts Folder", lambda: self._on_open_output_dir()),
@@ -90,6 +104,12 @@ class SystemTrayIcon:
         if self._icon:
             self._icon.icon = icon_recording() if recording else icon_idle()
             self._icon.menu = self._build_menu()
+            self._icon.update_menu()
+
+    def set_live_typing(self, on: bool) -> None:
+        """Check or uncheck the Live typing item (the icon does not change)."""
+        self._live_typing = on
+        if self._icon:
             self._icon.update_menu()
 
     def set_processing(self) -> None:

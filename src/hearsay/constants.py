@@ -90,6 +90,7 @@ PASTE_RESTORE_DELAY_S = 0.2   # wait after Ctrl+V before restoring the clipboard
 DEFAULT_PTT_KEY = "ctrl_r"                         # hold to dictate
 DEFAULT_HOTKEY_TOGGLE_SESSION = "<ctrl>+<alt>+h"   # start/stop a session
 DEFAULT_HOTKEY_TOGGLE_WINDOW = "<ctrl>+<alt>+l"    # show/hide the main window
+DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING = "<ctrl>+<alt>+t"  # live typing on/off
 
 # UI
 TRANSCRIPT_POLL_MS = 250  # Poll the session's transcript queue every 250ms
