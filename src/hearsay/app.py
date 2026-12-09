@@ -54,8 +54,9 @@ log = logging.getLogger(__name__)
 
 _LIVE_TYPING_ON_STATUS = "Live typing on — click into the window to type into"
 _LIVE_TYPING_WAITS_STATUS = "Live typing waits for the model…"
-# Once a second until the tray icon shows: the config load notice is shown once ever.
-_LOAD_NOTICE_ATTEMPTS = 60
+# The config load notice is shown once ever, so it is retried once a second
+# until the tray icon shows; after this many seconds the wait is logged.
+_LOAD_NOTICE_WARN_S = 60
 
 
 def _engine_key(config) -> tuple:
@@ -132,7 +133,10 @@ class HearsayApp:
     Switched on while the model loads, it stays on and its capture starts
     once the model is ready; a failed model refuses it or switches it off, as
     does a capture failure (loudly). Silence is not a failure: the standalone
-    capture has no no-audio handler.
+    capture has no no-audio handler, because loopback is silent whenever
+    nothing plays, and nothing it hears is persisted. A muted or wrong output
+    device therefore types nothing without a warning (a README known limit);
+    a System session keeps its usual no-audio warning.
     """
 
     def __init__(self) -> None:
@@ -222,7 +226,7 @@ class HearsayApp:
         if self._config_manager.load_notice:
             # E.g. upgrading moved the live-typing hotkey off a taken Ctrl+Alt+T.
             safe_after(self._root, 1000, self._show_load_notice,
-                       self._config_manager.load_notice, _LOAD_NOTICE_ATTEMPTS)
+                       self._config_manager.load_notice, 1)
 
         self._window = MainWindow(
             self._root,
@@ -359,15 +363,17 @@ class HearsayApp:
         self._refresh_info()
         return route
 
-    def _show_load_notice(self, notice: str, attempts_left: int) -> None:
+    def _show_load_notice(self, notice: str, waited_s: int) -> None:
         """Main thread: show the config load notice, retrying each second
-        until the tray icon can take it (the change is already saved)."""
+        until the tray icon can take it or Hearsay quits. The change is
+        already saved and won't be reported again, so it never gives up (at
+        login the taskbar can take a while to appear)."""
         if self._quitting or self._tray is None or self._tray.notify(notice):
             return
-        if attempts_left > 1:
-            safe_after(self._root, 1000, self._show_load_notice, notice, attempts_left - 1)
-        else:
-            log.warning("Could not show the config notice: %s", notice)
+        if waited_s == _LOAD_NOTICE_WARN_S:
+            log.warning("Tray icon not shown after %ds; still waiting to show "
+                        "the config notice: %s", waited_s, notice)
+        safe_after(self._root, 1000, self._show_load_notice, notice, waited_s + 1)
 
     def _maybe_bluetooth_tip(self) -> None:
         """Once ever: explain why a Bluetooth headset mic sounds worse."""

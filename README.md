@@ -125,12 +125,14 @@ Live typing types system audio -- never your microphone -- into whichever window
 Known limits:
 
 - **Windows running as administrator get nothing, and no error is shown.** Windows blocks typed input from a normal app into an elevated one.
+- **Live typing doesn't warn when it hears nothing.** System audio is silent whenever nothing is playing, so outside a session silence isn't treated as a problem. If nothing gets typed, check that the right output device is selected and not muted. (A System session still warns when it captures no audio.)
 - **Holding a key delays typing.** Typing waits until no key is held, so it never mixes with your own keystrokes or shortcuts, then catches up in order.
 - **Nothing is typed while a Hearsay window has focus.** Speech that arrives then is dropped, not saved for later. An utterance already part-typed pauses instead, and the rest is typed into whichever window has focus next.
 - **There's a gap of about 1 s at System session start and stop**, while capture hands over. The utterance in progress at that moment is cut.
 - **Push-to-talk drops overlapping system speech.** Anything said on the system side while you hold the key is not typed, unless it had already started typing.
 - **Switching live typing off finishes the current utterance first.** Text can keep typing for a few seconds (at most one utterance) after you turn it off.
 - **A paste waits at most 10 s for an utterance being typed.** If it is still unfinished then (say, a key is held down), the paste goes ahead and lands inside it.
+- **Typing waits at most 10 s for a dictation's paste.** The wait starts when you release push-to-talk. If the dictation is still being transcribed after that (likeliest on CPU, or after a long dictation), typing resumes, and the paste can land inside a system utterance being typed.
 - **An older system utterance can land after a dictation.** If it finishes transcribing after the dictation's paste, it is typed after the pasted text.
 - **A System session's last utterance can land after newer speech.** Queued utterances are typed in the order they were spoken. But if newer speech has already started typing when the session's last utterance finishes transcribing (likeliest on CPU), that last utterance is typed after it.
 
@@ -188,7 +190,7 @@ src/hearsay/
 │   ├── devices.py           # Enumerate loopback + mic devices
 │   ├── endpoints.py         # Headset vs speakers detection, device-change watcher (pycaw)
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
-│   ├── recorder.py          # AudioRecorder thread (per session)
+│   ├── recorder.py          # AudioRecorder thread (per session, and live typing's standalone capture)
 │   ├── segmenter.py         # UtteranceSegmenter: Silero VAD, cuts speech at pauses
 │   └── resampler.py         # Resample to 16kHz mono float32
 ├── transcription/
