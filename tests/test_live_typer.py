@@ -9,7 +9,9 @@ not dictated, non-empty), first-in-first-out typing one character at a time,
 waiting while a key is held (also mid-utterance), dropping text while
 Hearsay has focus, clear(), push-to-talk dropping overlapping system speech
 and typing waiting for the dictation's paste (with the paster's and the
-dictation controller's completion callbacks), and the paced typing thread;
+dictation controller's completion callbacks), a started utterance always
+finishing (Hearsay focus, clear(), push-to-talk, and the paste waiting for
+it), and the paced typing thread;
 the live-typing
 hotkey (default, validation, key routing, config load and fallback,
 and the upgrade substitute for a taken Ctrl+Alt+T with its one-time notice).
@@ -166,11 +168,17 @@ _t.offer(result("Later."), origin=50.0)
 for _ in range(7):
     _t.pump()
 _d.focused = True
-_t.pump()
+drain(_t)
+check(_d.text == "Halfway", "Hearsay gaining focus mid-utterance pauses it (nothing typed into Hearsay)")
+_t.offer(result("While focused."), origin=50.0)
+drain(_t)
 _d.focused = False
 drain(_t)
-check(_d.text == "HalfwayLater. ",
-      "Hearsay gaining focus mid-utterance drops the rest of that utterance only")
+check(_d.text == "Halfway there. ",
+      "the started utterance finishes once focus leaves; queued ones are dropped")
+_t.offer(result("Next."), origin=50.0)
+drain(_t)
+check(_d.text == "Halfway there. Next. ", "typing carries on with later utterances")
 
 print("clear()")
 _d = FakeDesktop()
@@ -189,11 +197,13 @@ check(_d.text == "After clear. ", "items offered after clear() are typed")
 _d = FakeDesktop()
 _t = _d.typer()
 _t.offer(result("Stop me now."), origin=50.0)
+_t.offer(result("Not this one."), origin=50.0)
 for _ in range(4):
     _t.pump()
 _t.clear()
 drain(_t)
-check(_d.text == "Stop", "clear() mid-utterance stops the rest of it")
+check(_d.text == "Stop me now. ",
+      "clear() mid-utterance finishes the started one and discards the rest")
 
 print("Push-to-talk overrides overlapping system speech")
 from hearsay.dictation.push_to_talk import Dictation  # noqa: E402
@@ -215,16 +225,22 @@ check(_d.text == "", "an item spanning the press is dropped once the dictation f
 _d = FakeDesktop()
 _t = _d.typer()
 _t.offer(result("Cut off here.", start=46.0, length=3.0), origin=50.0)  # 96..99
+_t.offer(result("Overlaps too.", start=48.0, length=2.0), origin=50.0)  # 98..100
 for _ in range(3):
     _t.pump()
+_d.key_held = True  # the push-to-talk key
 _t.dictation_started(98.0)
 drain(_t)
-check(_d.text == "Cut", "an item being typed pauses when a press overlaps it")
+check(_d.text == "Cut", "an item being typed pauses while the push-to-talk key is held")
 _dx = Dictation(audio=None, started=98.0, ended=101.0)
+_d.key_held = False
 _t.dictation_finished(_dx)
+drain(_t)
+check(_d.text == "Cut off here. ",
+      "a partly typed item overlapping the hold finishes after release, before the paste")
 _t.dictation_pasted(_dx)
 drain(_t)
-check(_d.text == "Cut", "the rest of a partly typed item overlapping the hold is dropped")
+check(_d.text == "Cut off here. ", "a queued item overlapping the hold is still dropped")
 
 _d = FakeDesktop()
 _t = _d.typer()
@@ -335,8 +351,67 @@ _t.offer(result("Right after.", start=52.0, length=1.0), origin=50.0)  # 102..10
 drain(_t)
 check(_d.text == "Right after. ", "a paste reported before its dictation finished doesn't block typing")
 
-print("Paster reports when a paste is done")
+print("Races at an utterance's first character")
+
+
+def _racing_typer(desktop, race):
+    """A typer whose key check runs *race* once: another thread acting
+    between pump()'s first look at the queue and its send."""
+    pending = [race]
+
+    def any_key_held():
+        if pending:
+            pending.pop()()
+        return False
+
+    return LiveTyper(send_text=desktop.sends.append, any_key_held=any_key_held,
+                     hearsay_focused=lambda: False, clock=desktop.clock)
+
+
+_d = FakeDesktop()
+_t = _racing_typer(_d, lambda: _t.clear())
+_t.offer(result("Switched off."), origin=50.0)
+drain(_t)
+check(_d.text == "", "switching off just as an utterance would start types none of it")
+
+_d = FakeDesktop()
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t = _racing_typer(_d, lambda: (_t.dictation_started(98.0), _t.dictation_finished(_dx)))
+_t.offer(result("After.", start=52.0, length=1.0), origin=50.0)  # 102..103
+drain(_t)
+check(_d.text == "", "a release just as an utterance would start holds it back for the paste")
+_t.dictation_pasted(_dx)
+drain(_t)
+check(_d.text == "After. ", "it is typed once the dictation is pasted")
+
+print("The paste waits for a started utterance")
 import threading  # noqa: E402
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Not started."), origin=50.0)
+_t0 = time.monotonic()
+_t.wait_for_started_to_finish(timeout=2.0)
+check(time.monotonic() - _t0 < 0.5, "wait_for_started_to_finish() returns at once when nothing is part-typed")
+
+_t.pump()
+_returned = threading.Event()
+threading.Thread(target=lambda: (_t.wait_for_started_to_finish(timeout=5.0), _returned.set()),
+                 daemon=True).start()
+check(not _returned.wait(0.2), "wait_for_started_to_finish() blocks while an utterance is part-typed")
+drain(_t)
+check(_returned.wait(2.0), "wait_for_started_to_finish() returns once that utterance is finished")
+
+_d.key_held = True
+_t.offer(result("Stuck."), origin=50.0)
+_d.key_held = False
+_t.pump()
+_d.key_held = True
+_t0 = time.monotonic()
+_t.wait_for_started_to_finish(timeout=0.2)
+check(0.15 < time.monotonic() - _t0 < 1.5, "wait_for_started_to_finish() gives up after its timeout")
+
+print("Paster reports when a paste is done")
 
 from hearsay.dictation.paster import Paster  # noqa: E402
 
@@ -364,8 +439,17 @@ _paster = Paster(clipboard=_FakeClipboard(), send_paste=lambda: _events.append("
 _paster.paste_async("Hello", on_done=lambda: (_events.append("done"), _done.set()))
 check(_done.wait(2.0) and _events == ["ctrl+v", "done"], f"on_done runs after Ctrl+V is sent ({_events})")
 _events.clear()
-_paster.paste_async("   ", on_done=lambda: _events.append("done"))
-check(_events == ["done"], "with nothing to paste, on_done runs at once")
+_done.clear()
+_caller = threading.current_thread()
+_paster.paste_async("Hello", before=lambda: _events.append(
+                        "before" if threading.current_thread() is not _caller else "before-on-caller"),
+                    on_done=lambda: (_events.append("done"), _done.set()))
+check(_done.wait(2.0) and _events == ["before", "ctrl+v", "done"],
+      f"before runs on the paste thread, ahead of Ctrl+V ({_events})")
+_events.clear()
+_paster.paste_async("   ", before=lambda: _events.append("before"),
+                    on_done=lambda: _events.append("done"))
+check(_events == ["done"], "with nothing to paste, on_done runs at once (and before doesn't)")
 _events.clear()
 _done.clear()
 _broken = Paster(clipboard=_FakeClipboard(), send_paste=lambda: 1 / 0, sleep=lambda s: None)

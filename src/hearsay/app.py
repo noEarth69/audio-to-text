@@ -461,12 +461,15 @@ class HearsayApp:
         safe_after(self._root, 0, self._add_dictation, text)
 
     def _on_dictation_done(self, dictation: Dictation) -> None:
-        """Worker thread: paste the dictation (if it has text), then let live
-        typing resume — it waits so typed text can't land mid-paste."""
+        """Worker thread: paste the dictation (if it has text) once any
+        part-typed live utterance is finished, so the paste never lands
+        inside it; then let live typing resume — it waits so typed text
+        can't land mid-paste."""
         typer = self._live_typer
         self._paster.paste_async(
             dictation.text,
             on_done=(lambda: typer.dictation_pasted(dictation)) if typer is not None else None,
+            before=typer.wait_for_started_to_finish if typer is not None else None,
         )
 
     def _set_ptt_state(self, state: str) -> None:
