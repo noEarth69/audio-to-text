@@ -20,6 +20,7 @@ from hearsay.constants import (
 from hearsay.transcription.gpu_detect import GPUInfo, detect_gpu
 from hearsay.transcription.model_manager import download_model
 from hearsay.ui.window_icon import apply_window_icon
+from hearsay.utils.threading_utils import safe_after
 
 log = logging.getLogger(__name__)
 
@@ -141,7 +142,9 @@ class SetupWizard(ctk.CTkToplevel):
         self._rec_label.pack(pady=5)
 
         # Run detection in background
-        threading.Thread(target=self._detect_gpu_bg, daemon=True).start()
+        threading.Thread(
+            target=self._detect_gpu_bg, daemon=True, name="WizardGpuDetect"
+        ).start()
 
     def _detect_gpu_bg(self) -> None:
         self._gpu_info = detect_gpu()
@@ -157,8 +160,8 @@ class SetupWizard(ctk.CTkToplevel):
         self._config.compute_type = info.recommended_compute
         self._config.device = info.recommended_device
 
-        self.after(0, lambda: self._gpu_label.configure(text=hw_text))
-        self.after(0, lambda: self._rec_label.configure(text=rec_text))
+        safe_after(self, 0, lambda: self._gpu_label.configure(text=hw_text))
+        safe_after(self, 0, lambda: self._rec_label.configure(text=rec_text))
 
     # ── Screen 2: Audio Source ──
 
@@ -318,24 +321,26 @@ class SetupWizard(ctk.CTkToplevel):
         self._dl_progress.configure(mode="indeterminate")
         self._dl_progress.start()
 
-        threading.Thread(target=self._download_model_bg, daemon=True).start()
+        threading.Thread(
+            target=self._download_model_bg, daemon=True, name="WizardModelDownload"
+        ).start()
 
     def _download_model_bg(self) -> None:
         def update_status(text: str) -> None:
-            self.after(0, lambda: self._dl_status.configure(text=text))
+            safe_after(self, 0, lambda: self._dl_status.configure(text=text))
 
         try:
             download_model(self._config.model_name, progress_callback=update_status)
-            self.after(0, self._download_complete)
+            safe_after(self, 0, self._download_complete)
         except Exception as e:
             log.error("Model download failed", exc_info=True)
             # Format now: Python unbinds `e` when the except block ends,
             # before the deferred callback runs.
             message = f"Download failed: {e}"
-            self.after(0, lambda: self._dl_status.configure(
+            safe_after(self, 0, lambda: self._dl_status.configure(
                 text=message, text_color="red"
             ))
-            self.after(0, lambda: self._next_btn.configure(state="normal"))
+            safe_after(self, 0, lambda: self._next_btn.configure(state="normal"))
 
     def _download_complete(self) -> None:
         self._dl_progress.stop()
