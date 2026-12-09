@@ -8,7 +8,7 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 from hearsay.constants import AUDIO_SOURCE_SYSTEM
 from hearsay.transcription.engine import TranscriptionResult
@@ -43,6 +43,13 @@ class _Item:
     typed: int = 0
 
 
+class _Hold(NamedTuple):
+    """A finished push-to-talk hold, in monotonic seconds."""
+
+    start: float
+    end: float
+
+
 class LiveTyper(StoppableThread):
     """Types finished system-audio utterances, in order, into whichever window
     has focus. Runs for the app's lifetime; idle while nothing is offered.
@@ -72,9 +79,9 @@ class LiveTyper(StoppableThread):
     typed. This filters what is typed; capture never stops. With nothing
     offered they only record the hold.
 
-    ``offer()``, ``clear()`` and the dictation calls are thread-safe. ``pump()`` is one step (the
-    thread's loop calls it; tests call it directly). Logs record text
-    lengths only, never the words.
+    ``offer()``, ``clear()`` and the dictation calls are thread-safe.
+    ``pump()`` is one step (the thread's loop calls it; tests call it
+    directly). Logs record text lengths only, never the words.
     """
 
     def __init__(
@@ -96,17 +103,17 @@ class LiveTyper(StoppableThread):
         self._lock = threading.Lock()
         self._queue: collections.deque[_Item] = collections.deque()
         self._wake = threading.Event()
-        # Push-to-talk: the pending press's start, and finished holds as
-        # (start, end) spans, kept HOLD_MEMORY_S past their end.
+        # Push-to-talk: the pending press's start, and finished holds, kept
+        # HOLD_MEMORY_S past their end.
         self._pending_start: float | None = None
-        self._holds: list[tuple[float, float]] = []
+        self._holds: list[_Hold] = []
 
-    def dictation_started(self, at: float) -> None:
-        """A push-to-talk capture began at monotonic time *at* (pre-roll
-        included). Until it finishes, an item whose span ends at or after
-        *at* is held back, and so is everything queued behind it."""
+    def dictation_started(self, started_at: float) -> None:
+        """A push-to-talk capture began at monotonic time *started_at*
+        (pre-roll included). Until it finishes, an item whose span ends at or
+        after it is held back, and so is everything queued behind it."""
         with self._lock:
-            self._pending_start = at
+            self._pending_start = started_at
 
     def dictation_finished(self, dictation: Dictation | None) -> None:
         """The push-to-talk capture ended: drop every queued item whose span
@@ -123,7 +130,8 @@ class LiveTyper(StoppableThread):
                 return
             else:
                 end = self._clock()
-            self._holds.append((start, end))
+            self._forget_old_holds()
+            self._holds.append(_Hold(start, end))
             kept = [item for item in self._queue if not self._overlaps_hold(item)]
             dropped = len(self._queue) - len(kept)
             self._queue = collections.deque(kept)
@@ -131,12 +139,15 @@ class LiveTyper(StoppableThread):
             log.info("Live typing: dropped %d item(s) overlapping push-to-talk", dropped)
         self._wake.set()
 
-    def _overlaps_hold(self, item: _Item) -> bool:
-        """Whether *item* overlaps a remembered hold (forgetting old ones).
-        Call with the lock held."""
+    def _forget_old_holds(self) -> None:
+        """Drop holds that ended over HOLD_MEMORY_S ago. Call with the lock held."""
         cutoff = self._clock() - HOLD_MEMORY_S
-        self._holds = [h for h in self._holds if h[1] >= cutoff]
-        return any(item.start <= end and item.end >= start for start, end in self._holds)
+        self._holds = [hold for hold in self._holds if hold.end >= cutoff]
+
+    def _overlaps_hold(self, item: _Item) -> bool:
+        """Whether *item*'s span overlaps a remembered hold. Call with the
+        lock held."""
+        return any(item.start <= hold.end and item.end >= hold.start for hold in self._holds)
 
     def offer(self, result: TranscriptionResult, origin: float) -> None:
         """Queue *result* if it is final, not dictated, from system audio, has
@@ -152,6 +163,7 @@ class LiveTyper(StoppableThread):
         end = start + (result.segments[-1].get("end", 0.0) if result.segments else 0.0)
         item = _Item(text, start, end)
         with self._lock:
+            self._forget_old_holds()
             if self._overlaps_hold(item):
                 log.info("Live typing: dropped %d characters overlapping push-to-talk",
                          len(text))

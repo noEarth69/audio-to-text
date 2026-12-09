@@ -30,7 +30,7 @@ The module and class docstrings are the source of truth; read the one for the ar
 - Headset vs speakers, routing, `EndpointWatcher`: `audio/endpoints.py`
 - Job priorities, `WorkerSession`, echo guard, partials: `transcription/worker.py`; engine overrides: `transcription/engine.py`
 - Hotkeys, push-to-talk, paster: `dictation/hotkeys.py`, `push_to_talk.py`, `paster.py`
-- Live typing: `LiveTyper` in `dictation/live_typer.py` (filtering, formatting, ordering, waits), its Win32 adapters in `dictation/keyboard_output.py`, and the standalone system-only capture in `HearsayApp`
+- Live typing: `LiveTyper` in `dictation/live_typer.py` (filtering, formatting, ordering, waits, push-to-talk holds), its Win32 adapters in `dictation/keyboard_output.py`, and the standalone system-only capture in `HearsayApp`
 - Transcript writing and live view paragraphs: `output/markdown_writer.py`, `output/live_layout.py`, `output/formatter.py` (`ParagraphBreaks`)
 - Single instance: `utils/single_instance.py`; threads: `StoppableThread` + `safe_after` in `utils/threading_utils.py`
 
