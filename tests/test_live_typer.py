@@ -5,8 +5,8 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
     python tests/test_live_typer.py
 
 Covers: the live-typing formatter, which results are typed (final, system,
-not dictated, non-empty), first-in-first-out typing one character at a time
-(by start time, so a late-offered session tail still goes first),
+not dictated, non-empty), start-time-ordered typing one character at a time
+(so a late-offered session tail still goes first),
 waiting while a key is held (also mid-utterance), dropping text while
 Hearsay has focus, clear(), push-to-talk dropping overlapping system speech
 and typing waiting for the dictation's paste (with the paster's and the

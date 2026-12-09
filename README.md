@@ -132,6 +132,7 @@ Known limits:
 - **Switching live typing off finishes the current utterance first.** Text can keep typing for a few seconds (at most one utterance) after you turn it off.
 - **A paste waits at most 10 s for an utterance being typed.** If it is still unfinished then (say, a key is held down), the paste goes ahead and lands inside it.
 - **An older system utterance can land after a dictation.** If it finishes transcribing after the dictation's paste, it is typed after the pasted text.
+- **A System session's last utterance can land after newer speech.** Queued utterances are typed in the order they were spoken. But if newer speech has already started typing when the session's last utterance finishes transcribing (likeliest on CPU), that last utterance is typed after it.
 
 ### Hotkeys
 
