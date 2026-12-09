@@ -111,7 +111,10 @@ class HearsayApp:
     calls them directly, the tray marshals onto it, so the two can't diverge.
 
     Live typing (see ``LiveTyper``) is app-lifetime too, and always off at
-    launch. Outside a session it runs a standalone system-only capture — its
+    launch. The main-window switch, the hotkey and the tray item all go
+    through ``_set_live_typing`` on the main thread (hotkey and tray via
+    ``safe_after``), so the switch and the tray check mark always agree, and
+    every on/off change shows a tray notification. Outside a session it runs a standalone system-only capture — its
     own recorder and worker session, results offered to the typer and shown
     in the live transcript, nothing written to disk. It shares the session's
     device handover: whichever recorder stops next installs

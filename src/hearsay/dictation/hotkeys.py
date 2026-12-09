@@ -318,7 +318,7 @@ class KeyRouter:
         self._ptt_vk = 0
         self._session: Combo | None = None
         self._window: Combo | None = None
-        self._live_typing: Combo | None = None
+        self._live_typing_combo: Combo | None = None
         self.set_bindings(bindings)
 
     def set_bindings(self, bindings: HotkeyBindings) -> None:
@@ -329,7 +329,7 @@ class KeyRouter:
         live_typing = parse_combo(bindings.toggle_live_typing)
         with self._lock:
             self._ptt_vk, self._session, self._window = ptt_vk, session, window
-            self._live_typing = live_typing
+            self._live_typing_combo = live_typing
 
     def begin_capture(self, kind: str, on_done: Callable[[str | None], None]) -> None:
         """Send the next key (*kind* ``CAPTURE_KEY``) or combination
@@ -370,7 +370,7 @@ class KeyRouter:
                     mods = _held_modifiers(self._held - {vk})
                     for combo, fire in ((self._session, self._on_toggle_session),
                                         (self._window, self._on_toggle_window),
-                                        (self._live_typing, self._on_toggle_live_typing)):
+                                        (self._live_typing_combo, self._on_toggle_live_typing)):
                         if (fire is not None and combo is not None
                                 and combo.vk == vk and combo.modifiers == mods):
                             actions.append(fire)

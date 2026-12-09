@@ -26,12 +26,12 @@ class SystemTrayIcon:
         on_start_recording: Callback(source: str) to start recording.
         on_stop_recording: Callback() to stop recording.
         on_show_window: Callback() to show the main window.
-        on_toggle_live_typing: Callback() to flip live typing on/off (optional;
-            without it the menus have no Live typing item). The item's check
-            mark shows the state last passed to ``set_live_typing``.
         on_open_settings: Callback() to open the settings window.
         on_open_output_dir: Callback() to open the output directory.
         on_quit: Callback() to quit the application.
+        on_toggle_live_typing: Callback() to flip live typing on/off (optional;
+            without it the menus have no Live typing item). The item's check
+            mark shows the state last passed to ``set_live_typing``.
     """
 
     def __init__(

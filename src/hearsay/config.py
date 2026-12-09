@@ -51,8 +51,8 @@ class AppConfig:
     ptt_key: str = DEFAULT_PTT_KEY
     hotkey_toggle_session: str = DEFAULT_HOTKEY_TOGGLE_SESSION
     hotkey_toggle_window: str = DEFAULT_HOTKEY_TOGGLE_WINDOW
-    # Live typing's on/off state is deliberately not persisted: always off at launch
     hotkey_toggle_live_typing: str = DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING
+    # (No live-typing on/off field: that state is never persisted, always off at launch.)
 
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))
