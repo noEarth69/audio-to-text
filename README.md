@@ -112,7 +112,7 @@ Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anyw
 Live typing types system audio -- never your microphone -- into whichever window has focus, as ordinary keystrokes. Turn it on with the **Live typing** switch in the main window, **Ctrl+Alt+T** (see [Hotkeys](#hotkeys)), or the **Live typing** item in the tray menu. All three always show the same state, and every change shows a tray notification. Then click into the window you want the text in (Notepad, a chat box, a document...).
 
 - Each utterance is typed once the speaker pauses (at least every ~15 s for a non-stop speaker), into whichever window has focus at that moment, so the text follows you between apps. Text already typed is never rewritten.
-- An utterance that has started typing is always typed to the end, so no half-typed fragment is left behind. Only utterances that haven't started yet can be dropped.
+- An utterance that has started typing is always typed to the end, so no half-typed fragment is left behind (unless Hearsay quits mid-utterance). Only utterances that haven't started yet can be dropped.
 - Live typing never presses Enter, so it can't send a chat message, submit a form, or run a terminal command. Line breaks and tabs become spaces, and each utterance ends with a single space. Any language and characters Whisper produces (accents, CJK, emoji) are typed as-is.
 - Text goes out as keystrokes, not through the clipboard, and can't trigger Hearsay's own hotkeys or push-to-talk.
 - It works without a recording session. What it hears shows up in the main window's live transcript as **Remote**, but nothing is written to disk.

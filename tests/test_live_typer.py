@@ -351,6 +351,39 @@ _t.offer(result("Right after.", start=52.0, length=1.0), origin=50.0)  # 102..10
 drain(_t)
 check(_d.text == "Right after. ", "a paste reported before its dictation finished doesn't block typing")
 
+print("Races at an utterance's first character")
+
+
+def _racing_typer(desktop, race):
+    """A typer whose key check runs *race* once: another thread acting
+    between pump()'s first look at the queue and its send."""
+    pending = [race]
+
+    def any_key_held():
+        if pending:
+            pending.pop()()
+        return False
+
+    return LiveTyper(send_text=desktop.sends.append, any_key_held=any_key_held,
+                     hearsay_focused=lambda: False, clock=desktop.clock)
+
+
+_d = FakeDesktop()
+_t = _racing_typer(_d, lambda: _t.clear())
+_t.offer(result("Switched off."), origin=50.0)
+drain(_t)
+check(_d.text == "", "switching off just as an utterance would start types none of it")
+
+_d = FakeDesktop()
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t = _racing_typer(_d, lambda: (_t.dictation_started(98.0), _t.dictation_finished(_dx)))
+_t.offer(result("After.", start=52.0, length=1.0), origin=50.0)  # 102..103
+drain(_t)
+check(_d.text == "", "a release just as an utterance would start holds it back for the paste")
+_t.dictation_pasted(_dx)
+drain(_t)
+check(_d.text == "After. ", "it is typed once the dictation is pasted")
+
 print("The paste waits for a started utterance")
 import threading  # noqa: E402
 
@@ -358,16 +391,16 @@ _d = FakeDesktop()
 _t = _d.typer()
 _t.offer(result("Not started."), origin=50.0)
 _t0 = time.monotonic()
-_t.wait_for_started(timeout=2.0)
-check(time.monotonic() - _t0 < 0.5, "wait_for_started() returns at once when nothing is part-typed")
+_t.wait_for_started_to_finish(timeout=2.0)
+check(time.monotonic() - _t0 < 0.5, "wait_for_started_to_finish() returns at once when nothing is part-typed")
 
 _t.pump()
 _returned = threading.Event()
-threading.Thread(target=lambda: (_t.wait_for_started(timeout=5.0), _returned.set()),
+threading.Thread(target=lambda: (_t.wait_for_started_to_finish(timeout=5.0), _returned.set()),
                  daemon=True).start()
-check(not _returned.wait(0.2), "wait_for_started() blocks while an utterance is part-typed")
+check(not _returned.wait(0.2), "wait_for_started_to_finish() blocks while an utterance is part-typed")
 drain(_t)
-check(_returned.wait(2.0), "wait_for_started() returns once that utterance is finished")
+check(_returned.wait(2.0), "wait_for_started_to_finish() returns once that utterance is finished")
 
 _d.key_held = True
 _t.offer(result("Stuck."), origin=50.0)
@@ -375,8 +408,8 @@ _d.key_held = False
 _t.pump()
 _d.key_held = True
 _t0 = time.monotonic()
-_t.wait_for_started(timeout=0.2)
-check(0.15 < time.monotonic() - _t0 < 1.5, "wait_for_started() gives up after its timeout")
+_t.wait_for_started_to_finish(timeout=0.2)
+check(0.15 < time.monotonic() - _t0 < 1.5, "wait_for_started_to_finish() gives up after its timeout")
 
 print("Paster reports when a paste is done")
 

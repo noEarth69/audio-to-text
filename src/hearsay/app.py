@@ -469,7 +469,7 @@ class HearsayApp:
         self._paster.paste_async(
             dictation.text,
             on_done=(lambda: typer.dictation_pasted(dictation)) if typer is not None else None,
-            before=typer.wait_for_started if typer is not None else None,
+            before=typer.wait_for_started_to_finish if typer is not None else None,
         )
 
     def _set_ptt_state(self, state: str) -> None:
