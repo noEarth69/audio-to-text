@@ -317,7 +317,7 @@ class HearsayApp:
             if self._tray:
                 self._tray.notify(notice)
         elif self._worker is not None and self._worker.loaded:
-            self._set_status(f"Ready — {notice}")
+            self._set_status(f"{'Live typing on' if self._live_typing else 'Ready'} — {notice}")
         self._maybe_bluetooth_tip()
 
     def _set_endpoint(self, endpoint: OutputEndpoint) -> AudioRoute:
@@ -468,7 +468,10 @@ class HearsayApp:
             self._engine_key = key
             self._worker.reload(self._make_engine())
             if not self._recording:
-                self._set_status("Loading model...")
+                # Live typing stays on through a reload; nothing is typed
+                # until the new model is ready (_on_model_loaded says so).
+                self._set_status(_LIVE_TYPING_WAITS_STATUS if self._live_typing
+                                 else "Loading model...")
         if self._config.release_mic_when_idle != self._mic_service.release_when_idle:
             log.info("Release-mic-when-idle set to %s", self._config.release_mic_when_idle)
             self._mic_service.set_release_when_idle(self._config.release_mic_when_idle)
