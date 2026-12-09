@@ -11,7 +11,7 @@ Tk-thread callback, which stores it and applies model, compute type and
 device together; label updates are skipped once the welcome widgets are
 gone; Next stays disabled on the welcome screen until detection finishes,
 and returning to the welcome screen reuses the result instead of detecting
-again.
+again; a detection that raises keeps the default model and still enables Next.
 """
 import inspect
 import sys
@@ -107,15 +107,30 @@ def config_tuple(w):
     return (w._config.model_name, w._config.compute_type, w._config.device)
 
 
+def wizard_with_labels():
+    w = StubWizard()
+    w._gpu_label = FakeWidget()
+    w._rec_label = FakeWidget()
+    return w
+
+
+def run_tk_cleanly(w):
+    """Drain the Tk queue; True if no callback raised."""
+    try:
+        w.run_tk()
+        return True
+    except Exception as exc:  # a real destroyed widget raises TclError
+        print(f"    callback raised {exc!r}")
+        return False
+
+
 wizard.detect_gpu = lambda: GPU
 wizard.ctk.CTkLabel = FakeWidget
 wizard.threading = SimpleNamespace(Thread=FakeThread)
 
 
 print("Detection thread hands its result to the Tk thread")
-w = StubWizard()
-w._gpu_label = FakeWidget()
-w._rec_label = FakeWidget()
+w = wizard_with_labels()
 w._detect_gpu_bg()  # as the WizardGpuDetect thread
 check(w._gpu_info is None, "worker thread does not store _gpu_info")
 check(
@@ -140,19 +155,11 @@ check(
 
 
 print("Result arriving after the welcome widgets are gone")
-w = StubWizard()
-w._gpu_label = FakeWidget()
-w._rec_label = FakeWidget()
+w = wizard_with_labels()
 w._detect_gpu_bg()
 w._gpu_label.alive = False
 w._rec_label.alive = False
-try:
-    w.run_tk()
-    raised = False
-except Exception as exc:  # a real destroyed widget raises TclError
-    print(f"    callback raised {exc!r}")
-    raised = True
-check(not raised, "callback runs without error")
+check(run_tk_cleanly(w), "callback runs without error")
 check("text" not in w._gpu_label.options, "destroyed hardware label untouched")
 check("text" not in w._rec_label.options, "destroyed recommendation label untouched")
 check(
@@ -189,16 +196,33 @@ w._screen_welcome()
 FakeThread.started[0]()
 for widget in (w._next_btn, w._gpu_label, w._rec_label):
     widget.alive = False
-try:
-    w.run_tk()
-    raised = False
-except Exception as exc:
-    print(f"    callback raised {exc!r}")
-    raised = True
-check(not raised, "callback skips the destroyed Next button")
+check(run_tk_cleanly(w), "callback skips the destroyed Next button")
+
+print("Detection that raises still lets the user continue")
 
 
+def broken_detect():
+    raise RuntimeError("detection blew up")
+
+
+wizard.detect_gpu = broken_detect
+FakeThread.started.clear()
+w = StubWizard()
+w._screen_welcome()
+FakeThread.started[0]()
+check(run_tk_cleanly(w), "failure callback runs without error")
+check(w._next_btn.options.get("state") == "normal", "Next enabled after a failed detection")
+check(config_tuple(w) == ("default-model", "int8", "cpu"), "config keeps its defaults")
+check(
+    "failed" in w._gpu_label.options.get("text", "").lower(),
+    "hardware label reports the failure",
+)
+wizard.detect_gpu = lambda: GPU
+
+print()
 if FAILURES:
-    print(f"\n{len(FAILURES)} FAILED")
+    print(f"{len(FAILURES)} FAILURE(S):")
+    for f in FAILURES:
+        print(" -", f)
     sys.exit(1)
-print("\nAll passed.")
+print("ALL CHECKS PASSED")

@@ -25,12 +25,17 @@ from hearsay.utils.threading_utils import safe_after
 log = logging.getLogger(__name__)
 
 
-def _exists(widget) -> bool:
+def _widget_alive(widget: ctk.CTkBaseClass) -> bool:
     """True if *widget* has not been destroyed (False once Tk itself is gone)."""
     try:
         return bool(widget.winfo_exists())
     except TclError:
         return False
+
+
+def _set_label(label: ctk.CTkLabel, text: str) -> None:
+    if _widget_alive(label):
+        label.configure(text=text)
 
 
 class SetupWizard(ctk.CTkToplevel):
@@ -164,22 +169,37 @@ class SetupWizard(ctk.CTkToplevel):
 
     def _detect_gpu_bg(self) -> None:
         """Runs on the WizardGpuDetect thread: compute only, apply on Tk."""
-        info = detect_gpu()
+        try:
+            info = detect_gpu()
+        except Exception:
+            # detect_gpu catches its own failures; this keeps Next from
+            # staying disabled for good if that ever changes.
+            log.error("GPU detection failed", exc_info=True)
+            safe_after(self, 0, self._on_gpu_detection_failed)
+            return
         safe_after(self, 0, self._on_gpu_detected, info)
 
-    def _on_gpu_detected(self, info: GPUInfo) -> None:
-        """Tk thread: store the result, apply the recommendation, enable Next.
+    # The two callbacks below run on the Tk thread. Only the welcome screen is
+    # reachable while detection runs (Next is disabled), but the wizard may
+    # have been closed meanwhile, so widgets are checked before use.
 
-        Only the welcome screen is reachable while detection runs (Next is
-        disabled), but the wizard may have been closed meanwhile.
-        """
+    def _on_gpu_detected(self, info: GPUInfo) -> None:
+        """Store the result, apply the recommendation, enable Next."""
         self._gpu_info = info
         self._config.model_name = info.recommended_model
         self._config.compute_type = info.recommended_compute
         self._config.device = info.recommended_device
         self._show_gpu_info(info)
-        if self._current_screen == 0 and _exists(self._next_btn):
-            self._next_btn.configure(state="normal")
+        self._enable_welcome_next()
+
+    def _on_gpu_detection_failed(self) -> None:
+        """Keep the default model and let the user continue."""
+        _set_label(
+            self._gpu_label,
+            f"Hardware detection failed. Using the default model "
+            f"({self._config.model_name}).",
+        )
+        self._enable_welcome_next()
 
     def _show_gpu_info(self, info: GPUInfo) -> None:
         if info.cuda_available:
@@ -187,12 +207,12 @@ class SetupWizard(ctk.CTkToplevel):
         else:
             hw_text = "No NVIDIA GPU detected. Will use CPU transcription."
         rec_text = f"Recommended: {info.recommended_model} ({info.recommended_compute})"
-        # The user may have left the welcome screen (or closed the wizard)
-        # while detection ran.
-        if _exists(self._gpu_label):
-            self._gpu_label.configure(text=hw_text)
-        if _exists(self._rec_label):
-            self._rec_label.configure(text=rec_text)
+        _set_label(self._gpu_label, hw_text)
+        _set_label(self._rec_label, rec_text)
+
+    def _enable_welcome_next(self) -> None:
+        if self._current_screen == 0 and _widget_alive(self._next_btn):
+            self._next_btn.configure(state="normal")
 
     # ── Screen 2: Audio Source ──
 
