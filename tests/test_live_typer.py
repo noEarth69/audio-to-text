@@ -7,7 +7,8 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
 Covers: the live-typing formatter, which results are typed (final, system,
 not dictated, non-empty), first-in-first-out typing one character at a time,
 waiting while a key is held (also mid-utterance), dropping text while
-Hearsay has focus, clear(), and the paced typing thread.
+Hearsay has focus, clear(), and the paced typing thread; the live-typing
+hotkey (default, validation, key routing, config load and fallback).
 """
 import sys
 import time
@@ -205,6 +206,107 @@ check(_took >= 9 * 0.02, f"characters are paced by char_gap_s (10 chars took {_t
 _t.stop()
 _t.join(timeout=2.0)
 check(not _t.is_alive(), "stop() ends the typer's thread")
+
+print("Hotkey bindings")
+from hearsay.dictation.hotkeys import DEFAULT_BINDINGS, FIELD_LABELS, HotkeyBindings  # noqa: E402
+
+check(DEFAULT_BINDINGS.toggle_live_typing == "<ctrl>+<alt>+t",
+      "the default live-typing hotkey is Ctrl+Alt+T")
+check(FIELD_LABELS["toggle_live_typing"] == "Live typing on/off",
+      "the live-typing hotkey is labelled 'Live typing on/off'")
+check(HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l") == DEFAULT_BINDINGS,
+      "a three-argument construction still equals the defaults")
+
+from hearsay.dictation.hotkeys import validate_bindings  # noqa: E402
+
+check(validate_bindings(DEFAULT_BINDINGS) is None, "the defaults are valid")
+check(validate_bindings(HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l",
+                                       "<ctrl>+<shift>+<f9>")) is None,
+      "a rebound two-modifier live-typing combo is valid")
+for _lt, _why in [
+    ("<alt>+<ctrl>+H", "the same combo as the session hotkey"),
+    ("<ctrl>+<alt>+l", "the same combo as the window hotkey"),
+    ("<ctrl>+t", "a one-modifier combo"),
+    ("<ctrl>+<alt>+<f8>", "the push-to-talk key as its key"),
+    ("<ctrl>+<alt>+<bogus>", "an unknown key"),
+]:
+    _ptt = "f8" if "f8" in _lt else "ctrl_r"
+    _msg = validate_bindings(HotkeyBindings(_ptt, "<ctrl>+<alt>+h", "<ctrl>+<alt>+l", _lt))
+    check(isinstance(_msg, str) and "Live typing on/off" in _msg,
+          f"a live-typing hotkey with {_why} is rejected, naming the field ({_msg!r})")
+
+print("Key router: live-typing hotkey")
+from hearsay.dictation.hotkeys import KeyRouter  # noqa: E402
+
+_LCTRL, _LALT, _LSHIFT, _K_T = 0xA2, 0xA4, 0xA0, 0x54
+
+
+class _NoDictation:
+    def key_down(self, is_ptt):
+        pass
+
+    def key_up(self, is_ptt):
+        pass
+
+
+_fired = []
+_router = KeyRouter(
+    _NoDictation(), on_toggle_session=lambda: _fired.append("session"),
+    on_toggle_window=lambda: _fired.append("window"),
+    on_toggle_live_typing=lambda: _fired.append("live"),
+)
+for _vk in (_LCTRL, _LALT, _K_T, _K_T, _K_T):  # T auto-repeats while held
+    _router.key_down(_vk)
+check(_fired == ["live"], f"Ctrl+Alt+T fires the live-typing toggle once, not on auto-repeat ({_fired})")
+_router.key_up(_K_T)
+_router.key_down(_K_T)
+check(_fired == ["live", "live"], "releasing and pressing T again toggles again")
+for _vk in (_K_T, _LALT, _LCTRL):
+    _router.key_up(_vk)
+_fired.clear()
+for _vk in (_LCTRL, _LALT, _LSHIFT, _K_T):
+    _router.key_down(_vk)
+check(_fired == [], "Ctrl+Alt+Shift+T does not match Ctrl+Alt+T")
+for _vk in (_K_T, _LSHIFT, _LALT, _LCTRL):
+    _router.key_up(_vk)
+_router.set_bindings(HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l", "<ctrl>+<shift>+t"))
+for _vk in (_LCTRL, _LSHIFT, _K_T):
+    _router.key_down(_vk)
+check(_fired == ["live"], "a rebound live-typing combo fires after set_bindings")
+for _vk in (_K_T, _LSHIFT, _LCTRL):
+    _router.key_up(_vk)
+
+_plain = KeyRouter(_NoDictation(), on_toggle_session=lambda: None, on_toggle_window=lambda: None)
+for _vk in (_LCTRL, _LALT, _K_T):
+    _plain.key_down(_vk)
+check(True, "a router without on_toggle_live_typing ignores Ctrl+Alt+T (no error)")
+
+print("Config: live-typing hotkey")
+import json  # noqa: E402
+import tempfile  # noqa: E402
+
+from hearsay.config import ConfigManager  # noqa: E402
+
+with tempfile.TemporaryDirectory() as _dir:
+    _cfg = Path(_dir) / "config.json"
+    _cfg.write_text(json.dumps({"setup_complete": True, "hotkey_toggle_session": "<ctrl>+<shift>+s"}),
+                    encoding="utf-8")
+    _b = ConfigManager(path=_cfg).bindings()
+    check(_b.toggle_live_typing == "<ctrl>+<alt>+t" and _b.toggle_session == "<ctrl>+<shift>+s",
+          f"a config file without the key loads Ctrl+Alt+T, keeping the others ({_b})")
+    _cm = ConfigManager(path=_cfg)
+    _cm.set_bindings(HotkeyBindings("ctrl_r", "<ctrl>+<alt>+h", "<ctrl>+<alt>+l", "<ctrl>+<shift>+t"))
+    _cm.save()
+    check(json.loads(_cfg.read_text(encoding="utf-8"))["hotkey_toggle_live_typing"] == "<ctrl>+<shift>+t",
+          "the live-typing hotkey is saved as hotkey_toggle_live_typing")
+    check(ConfigManager(path=_cfg).bindings().toggle_live_typing == "<ctrl>+<shift>+t",
+          "a rebound live-typing hotkey round-trips")
+    check("live_typing" not in json.loads(_cfg.read_text(encoding="utf-8")),
+          "the on/off state is not persisted")
+    for _bad in ("<ctrl>+t", "<ctrl>+<alt>+h", "nonsense", 7):
+        _cfg.write_text(json.dumps({"hotkey_toggle_live_typing": _bad}), encoding="utf-8")
+        check(ConfigManager(path=_cfg).bindings() == DEFAULT_BINDINGS,
+              f"an invalid live-typing hotkey {_bad!r} falls back to the defaults")
 
 print()
 if FAILURES:

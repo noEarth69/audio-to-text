@@ -1,14 +1,15 @@
-"""Global hotkeys: push-to-talk key, session/window combos, and key capture.
+"""Global hotkeys: push-to-talk key, session/window/live-typing combos, key capture.
 
 Three layers:
 
-- **Bindings** (pure): ``HotkeyBindings`` holds the three config strings —
-  the push-to-talk key as a bare key name (``"ctrl_r"``) and the two combos
-  in pynput's ``"<ctrl>+<alt>+h"`` form. ``validate_bindings`` explains what
-  is wrong with a set (or returns None); ``display_binding`` makes a label.
+- **Bindings** (pure): ``HotkeyBindings`` holds the config strings — the
+  push-to-talk key as a bare key name (``"ctrl_r"``) and the session, window
+  and live-typing combos in pynput's ``"<ctrl>+<alt>+h"`` form.
+  ``validate_bindings`` explains what is wrong with a set (or returns None);
+  ``display_binding`` makes a label.
 - **KeyRouter** (pure): fed Windows virtual-key codes, it forwards
-  push-to-talk events to the ``DictationController``, fires the session and
-  window combos, and serves the Settings "press a key" capture.
+  push-to-talk events to the ``DictationController``, fires the session,
+  window and live-typing combos, and serves the Settings "press a key" capture.
 - **HotkeyListener**: the pynput adapter — one global, non-suppressing
   keyboard hook that turns pynput keys into virtual-key codes for the router.
 
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from hearsay.constants import (
+    DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING,
     DEFAULT_HOTKEY_TOGGLE_SESSION,
     DEFAULT_HOTKEY_TOGGLE_WINDOW,
     DEFAULT_PTT_KEY,
@@ -179,11 +181,12 @@ def display_binding(text: str) -> str:
 
 @dataclass(frozen=True)
 class HotkeyBindings:
-    """The three global hotkeys as stored in config."""
+    """The global hotkeys as stored in config."""
 
     ptt_key: str
     toggle_session: str
     toggle_window: str
+    toggle_live_typing: str = DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING
 
 
 DEFAULT_BINDINGS = HotkeyBindings(
@@ -195,6 +198,7 @@ FIELD_LABELS = {
     "ptt_key": "Push-to-talk (hold)",
     "toggle_session": "Start/stop session",
     "toggle_window": "Show/hide window",
+    "toggle_live_typing": "Live typing on/off",
 }
 
 
@@ -231,20 +235,22 @@ def _combo_problem(text: str) -> str | None:
 
 def validate_bindings(bindings: HotkeyBindings) -> str | None:
     """What is wrong with *bindings* (a sentence naming the field), or None."""
-    ptt_name, session_name, window_name = FIELD_LABELS.values()
-    for field_name, problem in (
-        (ptt_name, _ptt_problem(bindings.ptt_key)),
-        (session_name, _combo_problem(bindings.toggle_session)),
-        (window_name, _combo_problem(bindings.toggle_window)),
-    ):
+    ptt_name = FIELD_LABELS["ptt_key"]
+    problem = _ptt_problem(bindings.ptt_key)
+    if problem:
+        return f"{ptt_name}: {problem}"
+    combo_fields = [name for name in FIELD_LABELS if name != "ptt_key"]
+    for name in combo_fields:
+        problem = _combo_problem(getattr(bindings, name))
         if problem:
-            return f"{field_name}: {problem}"
-    session = parse_combo(bindings.toggle_session)
-    window = parse_combo(bindings.toggle_window)
-    if session == window:
-        return f"{session_name} and {window_name} are both {session.label()}."
+            return f"{FIELD_LABELS[name]}: {problem}"
+    combos = [(FIELD_LABELS[name], parse_combo(getattr(bindings, name))) for name in combo_fields]
+    for i, (first_name, first) in enumerate(combos):
+        for second_name, second in combos[i + 1:]:
+            if first == second:
+                return f"{first_name} and {second_name} are both {first.label()}."
     ptt = parse_ptt_key(bindings.ptt_key)
-    for field_name, combo in ((session_name, session), (window_name, window)):
+    for field_name, combo in combos:
         if combo.vk == ptt:
             return f"{ptt_name} key {key_label(ptt)} is also the key of {field_name}."
     return None
@@ -275,7 +281,8 @@ class KeyRouter:
       key-downs are not forwarded. The key that started a hold ends it, even
       if the binding changes meanwhile.
     - A non-modifier key pressed with exactly a combo's modifiers fires
-      *on_toggle_session* / *on_toggle_window*, once per press.
+      *on_toggle_session* / *on_toggle_window* / *on_toggle_live_typing*
+      (optional), once per press.
     - While a capture runs (``begin_capture``), keys go to the capture only:
       the next key (``CAPTURE_KEY``) or the next modifiers + key
       (``CAPTURE_COMBO``) is passed to its callback as a config string; Esc
@@ -297,10 +304,12 @@ class KeyRouter:
         on_toggle_window: Callable[[], None],
         bindings: HotkeyBindings = DEFAULT_BINDINGS,
         is_down: Callable[[int], bool] | None = None,
+        on_toggle_live_typing: Callable[[], None] | None = None,
     ) -> None:
         self._controller = controller
         self._on_toggle_session = on_toggle_session
         self._on_toggle_window = on_toggle_window
+        self._on_toggle_live_typing = on_toggle_live_typing
         self._is_down = is_down
         self._lock = threading.Lock()
         self._held: set[int] = set()
@@ -309,6 +318,7 @@ class KeyRouter:
         self._ptt_vk = 0
         self._session: Combo | None = None
         self._window: Combo | None = None
+        self._live_typing: Combo | None = None
         self.set_bindings(bindings)
 
     def set_bindings(self, bindings: HotkeyBindings) -> None:
@@ -316,8 +326,10 @@ class KeyRouter:
         ptt_vk = parse_ptt_key(bindings.ptt_key)
         session = parse_combo(bindings.toggle_session)
         window = parse_combo(bindings.toggle_window)
+        live_typing = parse_combo(bindings.toggle_live_typing)
         with self._lock:
             self._ptt_vk, self._session, self._window = ptt_vk, session, window
+            self._live_typing = live_typing
 
     def begin_capture(self, kind: str, on_done: Callable[[str | None], None]) -> None:
         """Send the next key (*kind* ``CAPTURE_KEY``) or combination
@@ -357,8 +369,10 @@ class KeyRouter:
                 if vk not in _MODIFIER_OF:
                     mods = _held_modifiers(self._held - {vk})
                     for combo, fire in ((self._session, self._on_toggle_session),
-                                        (self._window, self._on_toggle_window)):
-                        if combo is not None and combo.vk == vk and combo.modifiers == mods:
+                                        (self._window, self._on_toggle_window),
+                                        (self._live_typing, self._on_toggle_live_typing)):
+                        if (fire is not None and combo is not None
+                                and combo.vk == vk and combo.modifiers == mods):
                             actions.append(fire)
         self._run(actions)
 

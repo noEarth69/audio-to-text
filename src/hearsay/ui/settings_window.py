@@ -39,6 +39,7 @@ _HOTKEY_KINDS = {
     "ptt_key": CAPTURE_KEY,
     "toggle_session": CAPTURE_COMBO,
     "toggle_window": CAPTURE_COMBO,
+    "toggle_live_typing": CAPTURE_COMBO,
 }
 _HOTKEY_ERROR_COLOR = "#d9534f"
 _HOTKEY_HINT = "Click a field, then press the new key or combination. Esc cancels."

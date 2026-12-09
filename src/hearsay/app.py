@@ -210,6 +210,7 @@ class HearsayApp:
             on_open_output_dir=self._open_output_dir,
             on_open_about=self._open_about,
             on_quit=lambda: safe_after(self._root, 0, self._quit),
+            on_toggle_live_typing=lambda: safe_after(self._root, 0, self._toggle_live_typing),
         )
         tray_thread = threading.Thread(target=self._tray.run, daemon=True, name="TrayIcon")
         tray_thread.start()
@@ -387,6 +388,7 @@ class HearsayApp:
             on_toggle_window=lambda: safe_after(self._root, 0, self._toggle_window),
             bindings=self._config_manager.bindings(),
             is_down=async_key_down,
+            on_toggle_live_typing=lambda: safe_after(self._root, 0, self._toggle_live_typing),
         )
         self._hotkey_listener = HotkeyListener(self._hotkeys)
         self._hotkey_listener.start()
@@ -459,14 +461,12 @@ class HearsayApp:
         self._model_failed = True
         # Waiting for the model, or a reload failed under live typing:
         # nothing would ever be typed.
-        was_live = self._live_typing
-        self._set_live_typing(False)
-        self._set_status("Model failed to load — check Settings")
-        if self._tray:
-            notice = f"The transcription model failed to load: {exc}"
-            if was_live:
-                notice += " Live typing has been switched off."
+        notice = f"The transcription model failed to load: {exc}"
+        if self._live_typing:
+            self._set_live_typing(False, notice=f"{notice} Live typing has been switched off.")
+        elif self._tray:
             self._tray.notify(notice)
+        self._set_status("Model failed to load — check Settings")
 
     def _apply_config_changes(self) -> None:
         """Apply saved settings: hotkeys at once; reload the model / reopen
@@ -583,9 +583,7 @@ class HearsayApp:
             else:
                 # The microphone is never typed live: off, and it stays off.
                 log.info("%s session starting: switching live typing off", source)
-                self._set_live_typing(False)
-                if self._tray:
-                    self._tray.notify("Live typing switched off: a microphone "
+                self._set_live_typing(False, notice="Live typing switched off: a microphone "
                                       "session started. Turn it back on after it ends.")
 
         log.info("Starting recording (source=%s)", source)
@@ -890,16 +888,30 @@ class HearsayApp:
 
     # ── Live typing (main thread) ──────────────────────────────────
 
-    def _set_live_typing(self, on: bool, final_status: str | None = None) -> None:
-        """The one path that turns live typing on or off; the main window
-        shows the resulting state, so a refused turn-on snaps back.
-        *final_status* replaces "Ready" after a turn-off."""
-        if on and not self._live_typing:
+    def _toggle_live_typing(self) -> None:
+        """Hotkey and tray item: flip live typing."""
+        log.info("Live typing toggled from the hotkey or tray")
+        self._set_live_typing(not self._live_typing)
+
+    def _set_live_typing(self, on: bool, final_status: str | None = None,
+                         notice: str | None = None) -> None:
+        """The one path that turns live typing on or off — for the main
+        window switch, the hotkey and the tray item. The switch and the tray
+        check mark show the resulting state, so a refused turn-on snaps back.
+        Every change shows a tray notification: *notice*, or a plain "on" /
+        "off". *final_status* replaces "Ready" after a turn-off."""
+        was_on = self._live_typing
+        if on and not was_on:
             self._live_typing_on()
-        elif not on and self._live_typing:
+        elif not on and was_on:
             self._live_typing_off(final_status)
         if self._window:
             self._window.set_live_typing(self._live_typing)
+        if self._tray:
+            self._tray.set_live_typing(self._live_typing)
+            if self._live_typing != was_on:
+                self._tray.notify(notice or ("Live typing on" if self._live_typing
+                                             else "Live typing off"))
 
     def _live_typing_on(self) -> None:
         """Turn on. While the model is still loading the switch stays on and
@@ -1007,9 +1019,8 @@ class HearsayApp:
         stopped (a late report from an old recorder must not end a new one)."""
         if not self._live_typing or capture is not self._live_capture:
             return
-        if self._tray:
-            self._tray.notify("Live typing stopped: system audio capture failed")
-        self._set_live_typing(False, "Live typing stopped — system audio capture failed")
+        self._set_live_typing(False, "Live typing stopped — system audio capture failed",
+                              notice="Live typing stopped: system audio capture failed")
 
     def _stop_live_capture(self) -> None:
         """Stop the standalone capture on a background thread: join its

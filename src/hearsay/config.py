@@ -12,6 +12,7 @@ from hearsay.constants import (
     DEFAULT_BEAM_SIZE,
     DEFAULT_CPU_COMPUTE,
     DEFAULT_CPU_MODEL,
+    DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING,
     DEFAULT_HOTKEY_TOGGLE_SESSION,
     DEFAULT_HOTKEY_TOGGLE_WINDOW,
     DEFAULT_PTT_KEY,
@@ -50,6 +51,8 @@ class AppConfig:
     ptt_key: str = DEFAULT_PTT_KEY
     hotkey_toggle_session: str = DEFAULT_HOTKEY_TOGGLE_SESSION
     hotkey_toggle_window: str = DEFAULT_HOTKEY_TOGGLE_WINDOW
+    # Live typing's on/off state is deliberately not persisted: always off at launch
+    hotkey_toggle_live_typing: str = DEFAULT_HOTKEY_TOGGLE_LIVE_TYPING
 
     # Output
     output_dir: str = field(default_factory=lambda: str(get_default_output_dir()))
@@ -58,6 +61,7 @@ class AppConfig:
 def _bindings_of(config: AppConfig) -> HotkeyBindings:
     return HotkeyBindings(
         config.ptt_key, config.hotkey_toggle_session, config.hotkey_toggle_window,
+        config.hotkey_toggle_live_typing,
     )
 
 
@@ -65,6 +69,7 @@ def _set_bindings(config: AppConfig, bindings: HotkeyBindings) -> None:
     config.ptt_key = bindings.ptt_key
     config.hotkey_toggle_session = bindings.toggle_session
     config.hotkey_toggle_window = bindings.toggle_window
+    config.hotkey_toggle_live_typing = bindings.toggle_live_typing
 
 
 class ConfigManager:
