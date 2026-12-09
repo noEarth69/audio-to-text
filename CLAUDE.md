@@ -15,7 +15,7 @@ Hearsay is a Windows tray app: WASAPI loopback + microphone capture → faster-w
 - Bug and feature tracking: see `docs/agents/issue-tracker.md`; release notes reference issues ("closes #N"). Root-level `ISSUE_*.md` files are gitignored local scratch notes — leave them untracked; durable resolutions belong in issues, release notes, and commits.
 - Stage files explicitly when committing; avoid `git add -A`.
 - Keep docs consistent: when changing the app or cutting a release, fix drift across `README.md` (incl. its `src/` file tree), `RELEASING.md`, and this file in the same pass.
-- Verify with `python tests/test_pipeline_writer.py`. Before releasing anything that touches audio, also run `scripts/manual_device_check.py` and `scripts/manual_session_check.py` (usage in their docstrings). Both need a free GPU — another CUDA workload fails their latency checks.
+- Verify with `python tests/test_pipeline_writer.py` and `python tests/test_live_typer.py`. Before releasing anything that touches audio, also run `scripts/manual_device_check.py` and `scripts/manual_session_check.py` (usage in their docstrings). Both need a free GPU — another CUDA workload fails their latency checks.
 - Model/beam defaults come from `scripts/benchmark_models.py` and ship as `DEFAULT_GPU_MODEL` / `DEFAULT_BEAM_SIZE` in `constants.py`.
 - **The app may be recording a real meeting while you work.** Only one Hearsay runs at a time (installed and from-source share the mutex), so a from-source test run means quitting the user's installed copy — ask first. Before quitting it, running a manual check, or playing TTS audio, confirm no session is active: look for recent `Utterance N (...) transcribed` lines in `%APPDATA%\Hearsay\logs\hearsay_<date>.log` (also the first stop when diagnosing a bad session). Kill a test instance by PID only; `taskkill /IM Hearsay.exe` could hit the user's real instance.
 
@@ -30,6 +30,7 @@ The module and class docstrings are the source of truth; read the one for the ar
 - Headset vs speakers, routing, `EndpointWatcher`: `audio/endpoints.py`
 - Job priorities, `WorkerSession`, echo guard, partials: `transcription/worker.py`; engine overrides: `transcription/engine.py`
 - Hotkeys, push-to-talk, paster: `dictation/hotkeys.py`, `push_to_talk.py`, `paster.py`
+- Live typing: `LiveTyper` in `dictation/live_typer.py` (filtering, formatting, ordering, waits), its Win32 adapters in `dictation/keyboard_output.py`, and the standalone system-only capture in `HearsayApp`
 - Transcript writing and live view paragraphs: `output/markdown_writer.py`, `output/live_layout.py`, `output/formatter.py` (`ParagraphBreaks`)
 - Single instance: `utils/single_instance.py`; threads: `StoppableThread` + `safe_after` in `utils/threading_utils.py`
 

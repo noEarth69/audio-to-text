@@ -148,7 +148,9 @@ src/hearsay/
 ├── dictation/
 │   ├── push_to_talk.py      # PttStateMachine, DictationController, Dictation, DictationJob
 │   ├── hotkeys.py           # Hotkey bindings, KeyRouter (PTT / combos / capture), pynput listener
-│   └── paster.py            # Clipboard save / Ctrl+V / restore paste
+│   ├── paster.py            # Clipboard save / Ctrl+V / restore paste
+│   ├── live_typer.py        # LiveTyper: types finished system-audio utterances into the focused window
+│   └── keyboard_output.py   # Win32 Unicode SendInput, key-held sweep, foreground-process check
 ├── audio/
 │   ├── devices.py           # Enumerate loopback + mic devices
 │   ├── endpoints.py         # Headset vs speakers detection, device-change watcher (pycaw)
@@ -168,7 +170,7 @@ src/hearsay/
 ├── ui/
 │   ├── tray.py              # System tray icon (pystray)
 │   ├── wizard.py            # First-run setup wizard
-│   ├── main_window.py       # Main window (Start/Stop, source, status, live transcript, dictation)
+│   ├── main_window.py       # Main window (Start/Stop, source, Live typing, status, live transcript, dictation)
 │   ├── about_window.py      # About dialog
 │   ├── settings_window.py   # Settings editor (incl. press-a-key hotkey fields)
 │   ├── foreground.py        # Win32 foreground check / bring-to-front

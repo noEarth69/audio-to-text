@@ -370,8 +370,16 @@ class AudioRecorder(StoppableThread):
         self.on_source_lost = on_source_lost
         self.speech_prob_factory = speech_prob_factory
         self._ptt = _PttInbox()
+        self._capture_origin: float | None = None
         # Set by reopen_loopback(); the capture loop reopens loopback on it.
         self._loopback_reopen = threading.Event()
+
+    @property
+    def capture_origin(self) -> float | None:
+        """Monotonic time the capture's clock started: every utterance's
+        ``wall_start`` (and so every result's ``window_start``) is relative to
+        it. None until capture begins, which is before the first utterance."""
+        return self._capture_origin
 
     # ── Push-to-talk (any thread; quick, never blocks) ─────────────
 
@@ -615,6 +623,7 @@ class AudioRecorder(StoppableThread):
         reopen_loopback() was requested (the segmenter just sees a short gap).
         """
         session_start = time.monotonic()
+        self._capture_origin = session_start
         make_prob = self.speech_prob_factory
         if make_prob is None:
             from hearsay.audio.segmenter import SileroSpeechProb

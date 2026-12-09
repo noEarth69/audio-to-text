@@ -34,6 +34,8 @@ from hearsay.dictation.hotkeys import (
     async_key_down,
     display_binding,
 )
+from hearsay.dictation import keyboard_output
+from hearsay.dictation.live_typer import LiveTyper
 from hearsay.dictation.paster import Paster
 from hearsay.dictation.push_to_talk import Dictation, DictationController
 from hearsay.output.markdown_writer import MarkdownWriter
@@ -57,6 +59,35 @@ def _engine_key(config) -> tuple:
             config.language, config.vad_filter)
 
 
+def _stop_and_join(recorder: AudioRecorder) -> None:
+    """Stop *recorder* and wait (up to 60 s) for its thread to exit, so it no
+    longer holds the audio devices. Blocking: call off the main thread."""
+    recorder.stop()
+    recorder.join(timeout=5)
+    waited = 5
+    while recorder.is_alive() and waited < 60:
+        log.warning("Recorder thread still running after %ds; continuing to wait", waited)
+        recorder.join(timeout=5)
+        waited += 5
+    if recorder.is_alive():
+        log.error(
+            "Recorder thread did not exit after %ds — audio devices "
+            "may still be held (next start will retry opening them)",
+            waited,
+        )
+
+
+class _LiveCapture:
+    """Live typing's standalone system-only capture, outside a session: a
+    worker session with its own result queue, and (once the devices are
+    free) a system-audio recorder. Nothing it hears is written to disk."""
+
+    def __init__(self, session: WorkerSession, results: queue.Queue) -> None:
+        self.session = session
+        self.results = results
+        self.recorder: AudioRecorder | None = None
+
+
 class HearsayApp:
     """Main application class.
 
@@ -66,6 +97,14 @@ class HearsayApp:
 
     Session start/stop always run on the Tk main thread: the main window
     calls them directly, the tray marshals onto it, so the two can't diverge.
+
+    Live typing (see ``LiveTyper``) is app-lifetime too, and always off at
+    launch. Outside a session it runs a standalone system-only capture — its
+    own recorder and worker session, results offered to the typer and shown
+    in the live transcript, nothing written to disk. It shares the session's
+    device handover: whichever recorder stops next installs
+    ``_devices_released``, and whichever starts next waits on it. Starting a
+    session switches live typing off.
     """
 
     def __init__(self) -> None:
@@ -115,6 +154,15 @@ class HearsayApp:
         # teardown releases it (closing the mic in release-when-idle mode).
         self._session_holds_mic = False
 
+        # Live typing (main thread): the visible on/off state — always off at
+        # launch, never persisted — the app-lifetime typer, and the standalone
+        # system-only capture feeding it outside a session (None when off).
+        self._live_typing = False
+        self._live_typer: LiveTyper | None = None
+        self._live_capture: _LiveCapture | None = None
+        self._live_gen = 0  # bumped on every on/off, so a slow start can tell it was cancelled
+        self._live_stop_thread: threading.Thread | None = None
+
         # UI
         apply_theme()
         self._root = ctk.CTk()
@@ -146,6 +194,7 @@ class HearsayApp:
             on_stop=self._stop_recording,
             initial_source=self._config.audio_source,
             on_source_change=self._on_source_change,
+            on_live_typing_toggle=self._set_live_typing,
         )
         self._refresh_info()
         self._window.set_ptt_key(display_binding(self._config.ptt_key))
@@ -200,6 +249,12 @@ class HearsayApp:
             on_load_failed=lambda exc: safe_after(self._root, 0, self._on_model_failed, exc),
         )
         self._worker.start()
+        self._live_typer = LiveTyper(
+            send_text=keyboard_output.send_text,
+            any_key_held=keyboard_output.any_key_held,
+            hearsay_focused=keyboard_output.hearsay_focused,
+        )
+        self._live_typer.start()
         self._start_hotkeys()
         self._set_status("Loading model...")
         if self._window:
@@ -360,7 +415,7 @@ class HearsayApp:
     def _on_model_loaded(self) -> None:
         log.info("Model ready")
         self._model_failed = False
-        if not self._recording:
+        if not self._recording and not self._live_typing:
             self._set_status("Ready")
 
     def _on_model_failed(self, exc: Exception) -> None:
@@ -472,6 +527,12 @@ class HearsayApp:
                 )
             return
 
+        if self._live_typing:
+            # Its standalone capture hands the devices over: the session
+            # below waits for the release event this stop installs.
+            log.info("Session starting: switching live typing off")
+            self._set_live_typing(False)
+
         log.info("Starting recording (source=%s)", source)
         self._recording = True
         self._session_holds_mic = False
@@ -488,16 +549,8 @@ class HearsayApp:
         )
         self._writer = MarkdownWriter(self._config.output_dir)
         session = self._session
-
-        released = self._devices_released
-
-        def wait_for_devices() -> None:
-            # The old session's recorder must fully release the audio
-            # devices before the new one opens them.
-            released.wait(timeout=60)
-            safe_after(self._root, 0, self._start_recorder, session_gen, session, source)
-
-        threading.Thread(target=wait_for_devices, daemon=True, name="SessionStart").start()
+        self._after_devices_released("SessionStart", self._start_recorder,
+                                     session_gen, session, source)
 
         if self._tray:
             self._tray.set_processing()
@@ -506,6 +559,19 @@ class HearsayApp:
             self._window.set_recording(True)
             self._window.set_busy(True)
         self._set_status("Starting...")
+
+    def _after_devices_released(self, name: str, func, *args) -> None:
+        """Run *func(*args)* on the main thread once the previous recorder
+        (a session's or live typing's) has fully released the audio devices —
+        a new recorder opening them while the old one still holds the
+        loopback is what crashed new recorders in the past."""
+        released = self._devices_released
+
+        def wait() -> None:
+            released.wait(timeout=60)
+            safe_after(self._root, 0, func, *args)
+
+        threading.Thread(target=wait, daemon=True, name=name).start()
 
     def _start_recorder(self, session_gen: int, session: WorkerSession, source: str) -> None:
         """Main thread: start the session's recorder unless it was cancelled."""
@@ -659,22 +725,7 @@ class HearsayApp:
         #    starting the next session while it still holds the loopback
         #    device is what crashed new recorders in the past.
         if recorder:
-            recorder.stop()
-            recorder.join(timeout=5)
-            waited = 5
-            while recorder.is_alive() and waited < 60:
-                log.warning(
-                    "Recorder thread still running after %ds; continuing to wait",
-                    waited,
-                )
-                recorder.join(timeout=5)
-                waited += 5
-            if recorder.is_alive():
-                log.error(
-                    "Recorder thread did not exit after %ds — audio devices "
-                    "may still be held (next start will retry opening them)",
-                    waited,
-                )
+            _stop_and_join(recorder)
         if holds_mic:
             self._mic_service.release()
         if devices_released is not None:
@@ -744,6 +795,137 @@ class HearsayApp:
         except queue.Empty:
             pass
 
+    # ── Live typing (main thread) ──────────────────────────────────
+
+    def _set_live_typing(self, on: bool) -> None:
+        """The one path that turns live typing on or off; the main window
+        shows the resulting state, so a refused turn-on snaps back."""
+        if on and not self._live_typing:
+            self._live_typing_on()
+        elif not on and self._live_typing:
+            self._live_typing_off()
+        if self._window:
+            self._window.set_live_typing(self._live_typing)
+
+    def _live_typing_on(self) -> None:
+        if self._quitting or self._live_typer is None:
+            return
+        worker = self._worker
+        if self._model_failed or worker is None or not worker.loaded:
+            log.info("Live typing refused: the model is not loaded")
+            self._set_status("Live typing needs the model — wait for Ready"
+                             if not self._model_failed
+                             else "Model failed to load — check Settings")
+            return
+        if self._recording:
+            log.info("Live typing refused: a session is recording")
+            self._set_status("Recording... — stop the session to use live typing")
+            return
+        log.info("Live typing on")
+        self._live_typing = True
+        self._live_gen += 1
+        self._start_live_capture(self._live_gen)
+        self._set_status("Live typing on — click into the window to type into")
+
+    def _live_typing_off(self, final_status: str | None = None) -> None:
+        log.info("Live typing off")
+        self._live_typing = False
+        self._live_gen += 1
+        if self._live_typer is not None:
+            self._live_typer.clear()
+        self._stop_live_capture()
+        if not self._recording:
+            self._set_status(final_status or "Ready")
+
+    def _start_live_capture(self, gen: int) -> None:
+        """Open a worker session for the standalone capture now; start its
+        system recorder once the devices are free."""
+        results: queue.Queue = queue.Queue()
+        # Echo guard off: there is no mic in this capture to guard.
+        capture = _LiveCapture(self._worker.open_session(results, echo_guard=False), results)
+        self._live_capture = capture
+        self._after_devices_released("LiveTypingStart", self._start_live_recorder, gen, capture)
+
+    def _start_live_recorder(self, gen: int, capture: _LiveCapture) -> None:
+        if gen != self._live_gen or capture is not self._live_capture:
+            log.info("Live typing switched off before its capture started")
+            return
+        capture.recorder = AudioRecorder(
+            on_utterance=capture.session.submit_utterance,
+            source=AUDIO_SOURCE_SYSTEM,
+            loopback_device_name=self._config.loopback_device_name,
+            on_fatal=self._on_live_capture_fatal,
+            on_source_lost=self._on_live_capture_fatal,
+            # No no-audio handler: silence just means nothing to type.
+        )
+        capture.recorder.start()
+        self._poll_live_capture(capture)
+        self._watch_live_recorder(capture)
+
+    def _poll_live_capture(self, capture: _LiveCapture) -> None:
+        """Offer each result to the typer and show it in the live transcript
+        (system results show as Remote). Never written to disk."""
+        if capture is not self._live_capture:
+            return
+        recorder, typer = capture.recorder, self._live_typer
+        try:
+            while True:
+                result = capture.results.get_nowait()
+                origin = recorder.capture_origin if recorder is not None else None
+                if typer is not None and origin is not None:
+                    typer.offer(result, origin)
+                self._show_result(result)
+        except queue.Empty:
+            pass
+        safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_live_capture, capture)
+
+    def _watch_live_recorder(self, capture: _LiveCapture) -> None:
+        """Catch a standalone recorder that dies without reporting."""
+        if capture is not self._live_capture or capture.recorder is None:
+            return
+        if not capture.recorder.is_alive():
+            log.error("Live typing recorder thread died unexpectedly")
+            self._live_capture_failed()
+            return
+        safe_after(self._root, 5000, self._watch_live_recorder, capture)
+
+    def _on_live_capture_fatal(self, reason: object) -> None:
+        """Standalone recorder failed or lost system audio (its thread)."""
+        log.error("Live typing capture failed: %s", reason)
+        safe_after(self._root, 0, self._live_capture_failed)
+
+    def _live_capture_failed(self) -> None:
+        if not self._live_typing or self._live_capture is None:
+            return
+        if self._tray:
+            self._tray.notify("Live typing stopped: system audio capture failed")
+        self._live_typing_off(final_status="Live typing stopped — system audio capture failed")
+        if self._window:
+            self._window.set_live_typing(False)
+
+    def _stop_live_capture(self) -> None:
+        """Stop the standalone capture on a background thread: join its
+        recorder, mark the devices released, close its worker session, and
+        drop whatever it still produces."""
+        capture, self._live_capture = self._live_capture, None
+        if capture is None:
+            return
+        previous, released = self._devices_released, threading.Event()
+        self._devices_released = released
+        recorder = capture.recorder
+
+        def stop() -> None:
+            if recorder is not None:
+                _stop_and_join(recorder)
+            # A capture switched off before its recorder started still waits
+            # for whoever held the devices before it (e.g. a session teardown).
+            previous.wait(timeout=60)
+            released.set()
+            capture.session.close(timeout=30)
+
+        self._live_stop_thread = threading.Thread(target=stop, daemon=True, name="LiveTypingStop")
+        self._live_stop_thread.start()
+
     # ── Window helpers (main thread) ───────────────────────────────
 
     def _set_status(self, text: str) -> None:
@@ -794,12 +976,19 @@ class HearsayApp:
             self._window.hide()
         self._stop_recording()  # no-op when idle; queues the session's teardown
         teardown = self._teardown_thread
+        if self._live_typing:
+            self._live_typing_off()
+        live_stop = self._live_stop_thread
+        if self._live_typer is not None:
+            self._live_typer.stop()
 
         def shut_down() -> None:
             if teardown is not None:
                 teardown.join(timeout=180)
                 if teardown.is_alive():
                     log.warning("Session teardown still running at exit; abandoning it")
+            if live_stop is not None:
+                live_stop.join(timeout=90)
             if self._worker is not None:
                 self._worker.stop()
                 self._worker.join(timeout=10)
