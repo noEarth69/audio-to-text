@@ -5,8 +5,9 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
     python tests/test_live_typer.py
 
 Covers: the live-typing formatter, which results are typed (final, system,
-not dictated, non-empty), first-in-first-out typing, waiting while a key is
-held, dropping an item while Hearsay has focus, and clear().
+not dictated, non-empty), first-in-first-out typing one character at a time,
+waiting while a key is held (also mid-utterance), dropping text while
+Hearsay has focus, clear(), and the paced typing thread.
 """
 import sys
 import time
@@ -53,21 +54,32 @@ class FakeClock:
 
 
 class FakeDesktop:
-    """The OS side of live typing: what was typed, which keys are down,
-    and whether a Hearsay window has focus."""
+    """The OS side of live typing: what was typed (one entry per send),
+    which keys are down, and whether a Hearsay window has focus."""
 
     def __init__(self):
-        self.typed = []
+        self.sends = []
         self.key_held = False
         self.focused = False
 
-    def typer(self, clock=None):
+    @property
+    def text(self):
+        return "".join(self.sends)
+
+    def typer(self, **kwargs):
         return LiveTyper(
-            send_text=self.typed.append,
+            send_text=self.sends.append,
             any_key_held=lambda: self.key_held,
             hearsay_focused=lambda: self.focused,
-            clock=clock or FakeClock(),
+            clock=FakeClock(),
+            **kwargs,
         )
+
+
+def drain(typer, limit=10_000):
+    """Pump until the typer has nothing it can type right now."""
+    while typer.pump() and limit:
+        limit -= 1
 
 
 def result(text, source=AUDIO_SOURCE_SYSTEM, partial=False, dictated=False, start=0.0, length=1.0):
@@ -89,8 +101,18 @@ _t.offer(result("Dictated.", source=AUDIO_SOURCE_MIC, dictated=True), origin=50.
 _t.offer(result("Dictated system?", dictated=True), origin=50.0)
 _t.offer(result(""), origin=50.0)
 _t.offer(result(" \n "), origin=50.0)
-_t.pump()
-check(_d.typed == ["Final system. "], "only the final, non-dictated system result with text is typed")
+drain(_t)
+check(_d.text == "Final system. ", "only the final, non-dictated system result with text is typed")
+
+print("One character per send")
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Hi 👋"), origin=50.0)
+check(_t.pump() and _d.sends == ["H"], "one pump types exactly one character")
+drain(_t)
+check(_d.sends == ["H", "i", " ", "👋", " "],
+      "every send is a single character (a non-BMP character is not split)")
+check(_t.pump() is False, "pump() reports False when there is nothing to type")
 
 print("Order and waiting for held keys")
 _d = FakeDesktop()
@@ -98,49 +120,51 @@ _t = _d.typer()
 _d.key_held = True
 for _i, _word in enumerate(["One.", "Two.", "Three."]):
     _t.offer(result(_word, start=_i * 2.0), origin=50.0)
-_t.pump()
-check(_d.typed == [], "nothing is typed while a key is held")
-_t.pump()
-check(_d.typed == [], "still nothing on a later pass while the key stays held")
+check(_t.pump() is False and _d.text == "", "nothing is typed while a key is held")
+drain(_t)
+check(_d.text == "", "still nothing on a later pass while the key stays held")
 _d.key_held = False
-_t.pump()
-check(_d.typed == ["One. ", "Two. ", "Three. "], "after release everything is typed, first in first out")
+drain(_t)
+check(_d.text == "One. Two. Three. ", "after release everything is typed, first in first out")
 
-
-class KeyReleasedAfter:
-    """any_key_held that reports a key down for the first *n* checks."""
-
-    def __init__(self, n):
-        self.n = n
-
-    def __call__(self):
-        self.n -= 1
-        return self.n >= 0
-
-
-_typed = []
-_t = LiveTyper(send_text=_typed.append, any_key_held=KeyReleasedAfter(1),
-               hearsay_focused=lambda: False, clock=FakeClock())
-_t.offer(result("First."), origin=50.0)
-_t.offer(result("Second.", start=2.0), origin=50.0)
-_t.pump()
-check(_typed == [], "an item offered while a key is held waits, it is not dropped")
-_t.pump()
-check(_typed == ["First. ", "Second. "], "the waiting item is typed in order once the key is up")
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Hello there."), origin=50.0)
+for _ in range(5):
+    _t.pump()
+_d.key_held = True
+drain(_t)
+check(_d.text == "Hello", "a key pressed mid-utterance pauses typing at that character")
+_d.key_held = False
+drain(_t)
+check(_d.text == "Hello there. ", "typing resumes where it paused once the key is up")
 
 print("Hearsay has focus")
 _d = FakeDesktop()
 _t = _d.typer()
 _d.focused = True
 _t.offer(result("Into our own window?"), origin=50.0)
-_t.pump()
-check(_d.typed == [], "nothing is typed while a Hearsay window has focus")
+drain(_t)
+check(_d.text == "", "nothing is typed while a Hearsay window has focus")
 _d.focused = False
-_t.pump()
-check(_d.typed == [], "the item dropped while Hearsay had focus is not typed later")
+drain(_t)
+check(_d.text == "", "the item dropped while Hearsay had focus is not typed later")
 _t.offer(result("Next one."), origin=50.0)
+drain(_t)
+check(_d.text == "Next one. ", "typing resumes with the next item once focus moves away")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Halfway there."), origin=50.0)
+_t.offer(result("Later."), origin=50.0)
+for _ in range(7):
+    _t.pump()
+_d.focused = True
 _t.pump()
-check(_d.typed == ["Next one. "], "typing resumes with the next item once focus moves away")
+_d.focused = False
+drain(_t)
+check(_d.text == "HalfwayLater. ",
+      "Hearsay gaining focus mid-utterance drops the rest of that utterance only")
 
 print("clear()")
 _d = FakeDesktop()
@@ -150,22 +174,34 @@ _t.offer(result("Queued one."), origin=50.0)
 _t.offer(result("Queued two."), origin=50.0)
 _t.clear()
 _d.key_held = False
-_t.pump()
-check(_d.typed == [], "clear() discards queued items")
+drain(_t)
+check(_d.text == "", "clear() discards queued items")
 _t.offer(result("After clear."), origin=50.0)
-_t.pump()
-check(_d.typed == ["After clear. "], "items offered after clear() are typed")
+drain(_t)
+check(_d.text == "After clear. ", "items offered after clear() are typed")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Stop me now."), origin=50.0)
+for _ in range(4):
+    _t.pump()
+_t.clear()
+drain(_t)
+check(_d.text == "Stop", "clear() mid-utterance stops the rest of it")
 
 print("Thread")
 _d = FakeDesktop()
-_t = LiveTyper(send_text=_d.typed.append, any_key_held=lambda: _d.key_held,
-               hearsay_focused=lambda: _d.focused, poll_s=0.01)
+_t = LiveTyper(send_text=_d.sends.append, any_key_held=lambda: _d.key_held,
+               hearsay_focused=lambda: _d.focused, poll_s=0.01, char_gap_s=0.02)
 _t.start()
+_began = time.monotonic()
 _t.offer(result("Threaded."), origin=50.0)
-_deadline = time.monotonic() + 2.0
-while not _d.typed and time.monotonic() < _deadline:
-    time.sleep(0.01)
-check(_d.typed == ["Threaded. "], "the running typer types an offered item on its own thread")
+_deadline = _began + 3.0
+while _d.text != "Threaded. " and time.monotonic() < _deadline:
+    time.sleep(0.005)
+_took = time.monotonic() - _began
+check(_d.text == "Threaded. ", "the running typer types an offered item on its own thread")
+check(_took >= 9 * 0.02, f"characters are paced by char_gap_s (10 chars took {_took:.2f}s)")
 _t.stop()
 _t.join(timeout=2.0)
 check(not _t.is_alive(), "stop() ends the typer's thread")
