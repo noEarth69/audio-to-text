@@ -48,8 +48,8 @@ class MainWindow(ctk.CTkToplevel):
     ``on_start(source)`` and Stop calls ``on_stop()``; the app reports the
     actual state back through :meth:`set_recording`, so the window and the
     tray can never diverge. The Live typing switch works the same way:
-    ``on_live_typing_toggle(wanted)``, answered by :meth:`set_live_typing`. Closing the window hides it (withdraw) rather
-    than destroying it. All methods must be called on the Tk main thread.
+    ``on_live_typing_toggle(wanted)``, answered by :meth:`set_live_typing`.
+    Closing the window hides it (withdraw) rather than destroying it. All methods must be called on the Tk main thread.
     """
 
     def __init__(

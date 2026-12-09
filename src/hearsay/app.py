@@ -52,6 +52,8 @@ from hearsay.utils.threading_utils import safe_after
 
 log = logging.getLogger(__name__)
 
+_LIVE_TYPING_ON_STATUS = "Live typing on — click into the window to type into"
+
 
 def _engine_key(config) -> tuple:
     """The config fields that require a model reload when they change."""
@@ -297,8 +299,11 @@ class HearsayApp:
             if mic_changed:
                 log.info("Microphone now %s", route.mic_label)
             return
-        if self._recorder is not None and not self._config.loopback_device_name:
-            self._recorder.reopen_loopback()
+        if not self._config.loopback_device_name:
+            live = self._live_capture.recorder if self._live_capture else None
+            for recorder in (self._recorder, live):
+                if recorder is not None:
+                    recorder.reopen_loopback()
 
         what = "headset" if endpoint.is_headset else "speakers"
         mic = route.mic_label
@@ -415,12 +420,16 @@ class HearsayApp:
     def _on_model_loaded(self) -> None:
         log.info("Model ready")
         self._model_failed = False
-        if not self._recording and not self._live_typing:
+        if self._live_typing and not self._recording:
+            self._set_status(_LIVE_TYPING_ON_STATUS)  # after a reload from Settings
+        elif not self._recording:
             self._set_status("Ready")
 
     def _on_model_failed(self, exc: Exception) -> None:
         log.error("Model failed to load: %s", exc)
         self._model_failed = True
+        # A reload failed under live typing: nothing would ever be typed.
+        self._set_live_typing(False)
         self._set_status("Model failed to load — check Settings")
         if self._tray:
             self._tray.notify(f"The transcription model failed to load: {exc}")
@@ -797,13 +806,14 @@ class HearsayApp:
 
     # ── Live typing (main thread) ──────────────────────────────────
 
-    def _set_live_typing(self, on: bool) -> None:
+    def _set_live_typing(self, on: bool, final_status: str | None = None) -> None:
         """The one path that turns live typing on or off; the main window
-        shows the resulting state, so a refused turn-on snaps back."""
+        shows the resulting state, so a refused turn-on snaps back.
+        *final_status* replaces "Ready" after a turn-off."""
         if on and not self._live_typing:
             self._live_typing_on()
         elif not on and self._live_typing:
-            self._live_typing_off()
+            self._live_typing_off(final_status)
         if self._window:
             self._window.set_live_typing(self._live_typing)
 
@@ -825,7 +835,7 @@ class HearsayApp:
         self._live_typing = True
         self._live_gen += 1
         self._start_live_capture(self._live_gen)
-        self._set_status("Live typing on — click into the window to type into")
+        self._set_status(_LIVE_TYPING_ON_STATUS)
 
     def _live_typing_off(self, final_status: str | None = None) -> None:
         log.info("Live typing off")
@@ -899,9 +909,7 @@ class HearsayApp:
             return
         if self._tray:
             self._tray.notify("Live typing stopped: system audio capture failed")
-        self._live_typing_off(final_status="Live typing stopped — system audio capture failed")
-        if self._window:
-            self._window.set_live_typing(False)
+        self._set_live_typing(False, "Live typing stopped — system audio capture failed")
 
     def _stop_live_capture(self) -> None:
         """Stop the standalone capture on a background thread: join its

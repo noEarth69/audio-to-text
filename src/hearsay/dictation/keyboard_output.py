@@ -129,7 +129,8 @@ def any_key_held() -> bool:
 
 def hearsay_focused() -> bool:
     """True if the foreground window belongs to this process (any Hearsay
-    window). True when unsure, so text is never typed into our own fields."""
+    window). False when no window has focus; True if the check itself
+    fails, so text is never typed into our own fields."""
     try:
         api = _api()
         hwnd = api.GetForegroundWindow()
