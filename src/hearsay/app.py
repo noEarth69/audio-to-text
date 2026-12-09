@@ -383,6 +383,7 @@ class HearsayApp:
             on_text=self._on_dictation_text,
             on_capture_start=self._on_ptt_capture_start,
             on_capture_end=self._on_ptt_capture_end,
+            on_done=self._on_dictation_done,
         )
         # Hotkey callbacks run inside the keyboard hook: hop to the Tk thread.
         self._hotkeys = KeyRouter(
@@ -440,9 +441,17 @@ class HearsayApp:
             recorder.end_dictation(dictation.ended if dictation else time.monotonic(), dictation)
 
     def _on_dictation_text(self, text: str) -> None:
-        """Worker thread: paste the dictation and list it in the history."""
-        self._paster.paste_async(text)
+        """Worker thread: list the dictation in the history."""
         safe_after(self._root, 0, self._add_dictation, text)
+
+    def _on_dictation_done(self, dictation: Dictation) -> None:
+        """Worker thread: paste the dictation (if it has text), then let live
+        typing resume — it waits so typed text can't land mid-paste."""
+        typer = self._live_typer
+        self._paster.paste_async(
+            dictation.text,
+            on_done=(lambda: typer.dictation_pasted(dictation)) if typer is not None else None,
+        )
 
     def _set_ptt_state(self, state: str) -> None:
         if self._window:

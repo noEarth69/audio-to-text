@@ -7,8 +7,10 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
 Covers: the live-typing formatter, which results are typed (final, system,
 not dictated, non-empty), first-in-first-out typing one character at a time,
 waiting while a key is held (also mid-utterance), dropping text while
-Hearsay has focus, clear(), push-to-talk dropping overlapping system speech,
-and the paced typing thread; the live-typing
+Hearsay has focus, clear(), push-to-talk dropping overlapping system speech
+and typing waiting for the dictation's paste (with the paster's and the
+dictation controller's completion callbacks), and the paced typing thread;
+the live-typing
 hotkey (default, validation, key routing, config load and fallback).
 """
 import sys
@@ -203,7 +205,9 @@ _t.dictation_started(98.0)
 _t.offer(result("Spans the press.", start=47.0, length=2.0), origin=50.0)  # 97..99
 drain(_t)
 check(_d.text == "", "an item spanning the press is held back while the dictation is pending")
-_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.dictation_pasted(_dx)
 drain(_t)
 check(_d.text == "", "an item spanning the press is dropped once the dictation finishes")
 
@@ -215,7 +219,9 @@ for _ in range(3):
 _t.dictation_started(98.0)
 drain(_t)
 check(_d.text == "Cut", "an item being typed pauses when a press overlaps it")
-_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.dictation_pasted(_dx)
 drain(_t)
 check(_d.text == "Cut", "the rest of a partly typed item overlapping the hold is dropped")
 
@@ -227,7 +233,9 @@ _t.offer(result("Inside.", start=49.0, length=1.0), origin=50.0)  # 99..100
 _t.offer(result("After.", start=52.0, length=1.0), origin=50.0)  # 102..103
 drain(_t)
 check(_d.text == "Before. ", "an item that ended before the press is typed while the dictation is pending")
-_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.dictation_pasted(_dx)
 drain(_t)
 check(_d.text == "Before. After. ",
       "an item fully inside the hold is dropped; one starting after release is typed after it finishes")
@@ -249,7 +257,9 @@ check(_d.text == "Later. ",
 _d = FakeDesktop()
 _t = _d.typer()
 _t.dictation_started(98.0)
-_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.dictation_pasted(_dx)
 _d.clock.t = 130.0
 _t.offer(result("Late.", start=47.0, length=2.0), origin=50.0)  # 97..99, arrives after the hold
 drain(_t)
@@ -261,6 +271,167 @@ _d.clock.t = 200.0
 _t.offer(result("Stale.", start=47.0, length=2.0), origin=50.0)
 drain(_t)
 check(_d.text == "Fresh. Stale. ", "holds are forgotten after about 60 s")
+
+print("Typing waits for the dictation's paste")
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Queued before.", start=40.0, length=5.0), origin=50.0)  # 90..95
+_t.dictation_started(98.0)
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_finished(_dx)
+_t.offer(result("After release.", start=52.0, length=1.0), origin=50.0)  # 102..103
+drain(_t)
+check(_d.text == "", "after release, nothing is typed until the dictation is pasted")
+_t.dictation_pasted(_dx)
+drain(_t)
+check(_d.text == "Queued before. After release. ",
+      "once it is pasted, held-back text is typed in order")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 101.0
+_t.dictation_started(98.0)
+_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_t.offer(result("Stuck?", start=52.0, length=1.0), origin=50.0)
+_d.clock.t = 101.0 + 9.0
+drain(_t)
+check(_d.text == "", "still waiting for the paste shortly before the timeout")
+_d.clock.t = 101.0 + 11.0
+drain(_t)
+check(_d.text == "Stuck? ", "a paste that never reports back stops blocking after ~10 s")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 101.0
+_t.dictation_started(98.0)
+_t.dictation_finished(None)
+_t.offer(result("No paste coming.", start=52.0, length=1.0), origin=50.0)
+drain(_t)
+check(_d.text == "No paste coming. ", "a cancelled or empty capture (None) doesn't wait for a paste")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_first, _second = (Dictation(audio=None, started=p, ended=p + 2.0) for p in (98.0, 104.0))
+for _dx in (_first, _second):
+    _t.dictation_started(_dx.started)
+    _t.dictation_finished(_dx)
+_t.offer(result("Later.", start=58.0, length=1.0), origin=50.0)  # 108..109
+_t.dictation_pasted(_first)
+_t.dictation_pasted(_first)
+drain(_t)
+check(_d.text == "", "with two dictations submitted, the first one's paste (even twice) is not enough")
+_t.dictation_pasted(_second)
+drain(_t)
+check(_d.text == "Later. ", "typing resumes after both are pasted")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_dx = Dictation(audio=None, started=98.0, ended=101.0)
+_t.dictation_started(98.0)
+_t.dictation_pasted(_dx)  # the worker finished before the capture-end callback ran
+_t.dictation_finished(_dx)
+_t.offer(result("Right after.", start=52.0, length=1.0), origin=50.0)  # 102..103
+drain(_t)
+check(_d.text == "Right after. ", "a paste reported before its dictation finished doesn't block typing")
+
+print("Paster reports when a paste is done")
+import threading  # noqa: E402
+
+from hearsay.dictation.paster import Paster  # noqa: E402
+
+
+class _FakeClipboard:
+    def __init__(self):
+        self.text = None
+
+    def get_text(self):
+        return self.text
+
+    def set_text(self, text):
+        self.text = text
+        return True
+
+    def clear(self):
+        self.text = None
+        return True
+
+
+_events = []
+_done = threading.Event()
+_paster = Paster(clipboard=_FakeClipboard(), send_paste=lambda: _events.append("ctrl+v"),
+                 sleep=lambda s: None)
+_paster.paste_async("Hello", on_done=lambda: (_events.append("done"), _done.set()))
+check(_done.wait(2.0) and _events == ["ctrl+v", "done"], f"on_done runs after Ctrl+V is sent ({_events})")
+_events.clear()
+_paster.paste_async("   ", on_done=lambda: _events.append("done"))
+check(_events == ["done"], "with nothing to paste, on_done runs at once")
+_events.clear()
+_done.clear()
+_broken = Paster(clipboard=_FakeClipboard(), send_paste=lambda: 1 / 0, sleep=lambda s: None)
+_broken.paste_async("Hello", on_done=lambda: (_events.append("done"), _done.set()))
+check(_done.wait(2.0) and _events == ["done"], "on_done runs even when the paste fails")
+
+print("Dictation controller reports every finished job")
+from types import SimpleNamespace  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from hearsay.dictation.push_to_talk import DictationController  # noqa: E402
+
+
+class _FakeMic:
+    def __init__(self):
+        self.subscriber = None
+
+    def subscribe(self, callback, include_preroll=False):
+        self.subscriber = callback
+        return 1
+
+    def unsubscribe(self, token):
+        self.subscriber = None
+
+    def acquire(self):
+        pass
+
+    def release(self):
+        pass
+
+
+class _Engine:
+    def __init__(self, text=None, fail=False):
+        self.text, self.fail = text, fail
+
+    def transcribe(self, audio, vad_filter=True):
+        if self.fail:
+            raise RuntimeError("boom")
+        return SimpleNamespace(text=self.text)
+
+_mic, _jobs, _texts, _done_with = _FakeMic(), [], [], []
+_clk = FakeClock()
+_ctl = DictationController(_mic, submit_job=_jobs.append, can_start=lambda: True,
+                           on_state=lambda s: None, on_text=_texts.append,
+                           on_done=lambda dictation: _done_with.append(dictation.text), clock=_clk)
+
+
+def _dictate():
+    _ctl.key_down(True)
+    _mic.subscriber(np.full(8000, 0.5, dtype=np.float32))
+    _clk.t += 1.0
+    _ctl.key_up(True)
+    return _jobs[-1]
+
+
+_dictate().run(_Engine(" Hello there. "))
+check(_texts == ["Hello there."] and _done_with == ["Hello there."],
+      f"a dictation with text: on_text, then on_done with the text set ({_texts}, {_done_with})")
+_dictate().run(_Engine(""))
+check(_done_with[-1] is None or _done_with[-1] == "",
+      f"an empty transcription still reports done ({_done_with})")
+_dictate().run(_Engine(fail=True))
+check(len(_done_with) == 3 and _done_with[-1] is None, "a failed transcription still reports done")
+_dictate().dropped()
+check(len(_done_with) == 4 and _done_with[-1] is None, "a dropped job still reports done")
+check(_texts == ["Hello there."], "only the dictation with text reached on_text")
 
 print("Thread")
 _d = FakeDesktop()

@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 
 # How long a finished push-to-talk hold still filters late results (s).
 HOLD_MEMORY_S = 60.0
+# Longest typing waits after a release for the dictation's paste (s).
+PASTE_WAIT_S = 10.0
 
 
 def format_live_text(text: str) -> str:
@@ -41,6 +43,15 @@ class _Item:
     start: float
     end: float
     typed: int = 0
+
+
+def _remove(dictations: list[Dictation], dictation: Dictation) -> bool:
+    """Remove *dictation* (by identity) from *dictations*; True if it was there."""
+    for i, d in enumerate(dictations):
+        if d is dictation:
+            del dictations[i]
+            return True
+    return False
 
 
 class _Hold(NamedTuple):
@@ -77,7 +88,9 @@ class LiveTyper(StoppableThread):
     system utterance whose span overlaps it is dropped, even one only partly
     inside, or partly typed. Speech that ended before the press is still
     typed. This filters what is typed; capture never stops. With nothing
-    offered they only record the hold.
+    offered they only record the hold. After a submitted dictation, typing
+    also waits for ``dictation_pasted()`` (at most ``PASTE_WAIT_S``), so
+    text queued meanwhile follows the paste instead of splitting it.
 
     ``offer()``, ``clear()`` and the dictation calls are thread-safe.
     ``pump()`` is one step (the thread's loop calls it; tests call it
@@ -107,6 +120,12 @@ class LiveTyper(StoppableThread):
         # HOLD_MEMORY_S past their end.
         self._pending_start: float | None = None
         self._holds: list[_Hold] = []
+        # Submitted dictations not yet pasted, ones pasted before their
+        # dictation_finished() (the worker can win that race), and when
+        # typing stops waiting. Matched by identity.
+        self._unpasted: list[Dictation] = []
+        self._pasted_early: list[Dictation] = []
+        self._paste_deadline = 0.0
 
     def dictation_started(self, started_at: float) -> None:
         """A push-to-talk capture began at monotonic time *started_at*
@@ -121,11 +140,18 @@ class LiveTyper(StoppableThread):
         ``started``..``ended``, or press time to now for None (a tap, cancel
         or empty capture). It is remembered for ``HOLD_MEMORY_S`` so a result
         still being transcribed is dropped when offered. Without a press
-        seen and with None, nothing happens."""
+        seen and with None, nothing happens.
+
+        A submitted *dictation* also pauses typing until
+        ``dictation_pasted(dictation)`` (at most ``PASTE_WAIT_S``), so typed
+        text never lands in the middle of the paste."""
         with self._lock:
             start, self._pending_start = self._pending_start, None
             if dictation is not None:
                 start, end = dictation.started, dictation.ended
+                if not _remove(self._pasted_early, dictation):
+                    self._unpasted.append(dictation)
+                    self._paste_deadline = self._clock() + PASTE_WAIT_S
             elif start is None:
                 return
             else:
@@ -138,6 +164,30 @@ class LiveTyper(StoppableThread):
         if dropped:
             log.info("Live typing: dropped %d item(s) overlapping push-to-talk", dropped)
         self._wake.set()
+
+    def dictation_pasted(self, dictation: Dictation) -> None:
+        """*dictation* was pasted, or turned out to have nothing to paste:
+        once every submitted one has, typing resumes. Reporting it again
+        does nothing."""
+        with self._lock:
+            if not _remove(self._unpasted, dictation):
+                if not any(d is dictation for d in self._pasted_early):
+                    self._pasted_early.append(dictation)
+                    # Normally consumed at once; bound it against odd reports
+                    # (a repeat, or one arriving after the timeout).
+                    del self._pasted_early[:-8]
+        self._wake.set()
+
+    def _waiting_for_paste(self) -> bool:
+        """Whether a submitted dictation's paste is still due. Gives up
+        (logged) after ``PASTE_WAIT_S``. Call with the lock held."""
+        if not self._unpasted:
+            return False
+        if self._clock() < self._paste_deadline:
+            return True
+        log.warning("Live typing: no paste after %.0f s; typing resumes", PASTE_WAIT_S)
+        self._unpasted.clear()
+        return False
 
     def _forget_old_holds(self) -> None:
         """Drop holds that ended over HOLD_MEMORY_S ago. Call with the lock held."""
@@ -190,6 +240,8 @@ class LiveTyper(StoppableThread):
                 return False
             item = self._queue[0]
             if self._pending_start is not None and item.end >= self._pending_start:
+                return False
+            if self._waiting_for_paste():
                 return False
         if self._any_key_held():
             return False

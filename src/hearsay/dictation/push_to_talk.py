@@ -163,6 +163,9 @@ class DictationController:
         on_capture_end: Called when capturing stops, with the submitted
             ``Dictation`` (after its job is queued), or None for a tap, a
             cancel, or a capture with no audio.
+        on_done: Called once per submitted ``Dictation`` when its job ends
+            (after ``on_text``, worker thread), with ``text`` set: also when
+            it heard nothing, failed, or was dropped.
         clock: Time source for the state machine and capture times.
 
     ``key_down``/``key_up`` must be called from one thread (the key
@@ -180,6 +183,7 @@ class DictationController:
         on_capture_start: Callable[[float], None] | None = None,
         on_capture_end: Callable[[Dictation | None], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_done: Callable[[Dictation], None] | None = None,
     ) -> None:
         self._mic = mic_service
         self._submit_job = submit_job
@@ -188,6 +192,7 @@ class DictationController:
         self._on_text = on_text
         self._on_capture_start = on_capture_start
         self._on_capture_end = on_capture_end
+        self._on_done = on_done
         self._clock = clock
         self._started_at = 0.0
         self._machine = PttStateMachine(
@@ -298,6 +303,7 @@ class DictationController:
                 self._on_text(text)
             except Exception:
                 log.error("Dictation text handler failed", exc_info=True)
+        self._notify(self._on_done, dictation)
 
     @staticmethod
     def _notify(callback: Callable[..., None] | None, *args: Any) -> None:
