@@ -67,8 +67,10 @@ class _Hold(NamedTuple):
 
 
 class LiveTyper(StoppableThread):
-    """Types finished system-audio utterances, in order, into whichever window
-    has focus. Runs for the app's lifetime; idle while nothing is offered.
+    """Types finished system-audio utterances, in start-time order, into
+    whichever window has focus. Runs for the app's lifetime; idle while
+    nothing is offered. A result offered after a newer one has started
+    typing is still typed, after it: typed text can't be reordered.
 
     Text goes out one character at a time, ``char_gap_s`` apart: many apps
     (Windows 11 Notepad among them) drop or blank characters when a whole
@@ -232,8 +234,19 @@ class LiveTyper(StoppableThread):
                 log.info("Live typing: dropped %d characters overlapping push-to-talk",
                          len(text))
                 return
-            self._queue.append(item)
+            self._insert_by_start(item)
         self._wake.set()
+
+    def _insert_by_start(self, item: _Item) -> None:
+        """Queue *item* in start-time order (ties keep arrival order), but
+        never ahead of a started item. A System session's last results are
+        offered only once its teardown drains, so newer speech from the
+        standalone capture can arrive first. Call with the lock held."""
+        index = len(self._queue)
+        while (index > 0 and not self._queue[index - 1].started
+               and self._queue[index - 1].start > item.start):
+            index -= 1
+        self._queue.insert(index, item)
 
     def clear(self) -> None:
         """Discard everything queued (live typing switched off), except an

@@ -5,7 +5,8 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
     python tests/test_live_typer.py
 
 Covers: the live-typing formatter, which results are typed (final, system,
-not dictated, non-empty), first-in-first-out typing one character at a time,
+not dictated, non-empty), first-in-first-out typing one character at a time
+(by start time, so a late-offered session tail still goes first),
 waiting while a key is held (also mid-utterance), dropping text while
 Hearsay has focus, clear(), push-to-talk dropping overlapping system speech
 and typing waiting for the dictation's paste (with the paster's and the
@@ -146,6 +147,20 @@ check(_d.text == "Hello", "a key pressed mid-utterance pauses typing at that cha
 _d.key_held = False
 drain(_t)
 check(_d.text == "Hello there. ", "typing resumes where it paused once the key is up")
+
+# A System session's tail is offered after its teardown drains, so newer
+# standalone-capture speech (another origin) can arrive first (#26).
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Session A.", start=10.0), origin=50.0)  # spans 60..61
+for _ in range(3):
+    _t.pump()
+_t.offer(result("Standalone.", start=2.0), origin=70.0)  # spans 72..73
+_t.offer(result("Session B.", start=15.0), origin=50.0)  # spans 65..66, arrives late
+_t.offer(result("Session C.", start=15.0), origin=50.0)  # same start: arrival order
+drain(_t)
+check(_d.text == "Session A. Session B. Session C. Standalone. ",
+      "a late result is typed in start-time order, after the part-typed one")
 
 print("Hearsay has focus")
 _d = FakeDesktop()
