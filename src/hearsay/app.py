@@ -418,17 +418,23 @@ class HearsayApp:
         return not self._quitting and worker is not None and worker.loaded
 
     def _on_ptt_capture_start(self, started_at: float) -> None:
-        """Key-listener thread: during a session, gate its mic segmenter so the
-        dictated speech is not also transcribed as ordinary Local speech."""
+        """Key-listener thread: hold back live typing (push-to-talk wins), and
+        during a session gate its mic segmenter so the dictated speech is not
+        also transcribed as ordinary Local speech."""
+        if self._live_typer is not None:
+            self._live_typer.dictation_started(started_at)
         recorder = self._recorder if self._recording else None
         self._ptt_recorder = recorder  # the same recorder gets the release
         if recorder is not None:
             recorder.begin_dictation(started_at)
 
     def _on_ptt_capture_end(self, dictation: Dictation | None) -> None:
-        """Key-listener thread: ungate, and put a submitted dictation into the
+        """Key-listener thread: let live typing drop the system speech that
+        overlapped the hold, ungate, and put a submitted dictation into the
         session's transcript (as Local, marked dictated). Outside a session a
         dictation is never written to disk."""
+        if self._live_typer is not None:
+            self._live_typer.dictation_finished(dictation)
         recorder, self._ptt_recorder = self._ptt_recorder, None
         if recorder is not None:
             recorder.end_dictation(dictation.ended if dictation else time.monotonic(), dictation)

@@ -7,7 +7,8 @@ Fakes only — no audio hardware, no Whisper model, no real keystrokes:
 Covers: the live-typing formatter, which results are typed (final, system,
 not dictated, non-empty), first-in-first-out typing one character at a time,
 waiting while a key is held (also mid-utterance), dropping text while
-Hearsay has focus, clear(), and the paced typing thread; the live-typing
+Hearsay has focus, clear(), push-to-talk dropping overlapping system speech,
+and the paced typing thread; the live-typing
 hotkey (default, validation, key routing, config load and fallback).
 """
 import sys
@@ -62,6 +63,7 @@ class FakeDesktop:
         self.sends = []
         self.key_held = False
         self.focused = False
+        self.clock = FakeClock()
 
     @property
     def text(self):
@@ -72,7 +74,7 @@ class FakeDesktop:
             send_text=self.sends.append,
             any_key_held=lambda: self.key_held,
             hearsay_focused=lambda: self.focused,
-            clock=FakeClock(),
+            clock=self.clock,
             **kwargs,
         )
 
@@ -189,6 +191,76 @@ for _ in range(4):
 _t.clear()
 drain(_t)
 check(_d.text == "Stop", "clear() mid-utterance stops the rest of it")
+
+print("Push-to-talk overrides overlapping system speech")
+from hearsay.dictation.push_to_talk import Dictation  # noqa: E402
+
+# Spans are origin + start .. + length; origin 50 puts them on the clock's
+# scale (press at 98, release at 101).
+_d = FakeDesktop()
+_t = _d.typer()
+_t.dictation_started(98.0)
+_t.offer(result("Spans the press.", start=47.0, length=2.0), origin=50.0)  # 97..99
+drain(_t)
+check(_d.text == "", "an item spanning the press is held back while the dictation is pending")
+_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+drain(_t)
+check(_d.text == "", "an item spanning the press is dropped once the dictation finishes")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Cut off here.", start=46.0, length=3.0), origin=50.0)  # 96..99
+for _ in range(3):
+    _t.pump()
+_t.dictation_started(98.0)
+drain(_t)
+check(_d.text == "Cut", "an item being typed pauses when a press overlaps it")
+_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+drain(_t)
+check(_d.text == "Cut", "the rest of a partly typed item overlapping the hold is dropped")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.offer(result("Before.", start=40.0, length=5.0), origin=50.0)  # 90..95
+_t.dictation_started(98.0)
+_t.offer(result("Inside.", start=49.0, length=1.0), origin=50.0)  # 99..100
+_t.offer(result("After.", start=52.0, length=1.0), origin=50.0)  # 102..103
+drain(_t)
+check(_d.text == "Before. ", "an item that ended before the press is typed while the dictation is pending")
+_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+drain(_t)
+check(_d.text == "Before. After. ",
+      "an item fully inside the hold is dropped; one starting after release is typed after it finishes")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_d.clock.t = 98.0
+_t.dictation_started(98.0)
+_t.offer(result("Inside.", start=48.5, length=1.0), origin=50.0)  # 98.5..99.5
+_t.offer(result("Later.", start=51.5, length=1.0), origin=50.0)  # 101.5..102.5
+drain(_t)
+check(_d.text == "", "items overlapping or after a pending press wait")
+_d.clock.t = 101.0
+_t.dictation_finished(None)
+drain(_t)
+check(_d.text == "Later. ",
+      "a cancelled or empty dictation (None) holds from press to now, then releases the rest")
+
+_d = FakeDesktop()
+_t = _d.typer()
+_t.dictation_started(98.0)
+_t.dictation_finished(Dictation(audio=None, started=98.0, ended=101.0))
+_d.clock.t = 130.0
+_t.offer(result("Late.", start=47.0, length=2.0), origin=50.0)  # 97..99, arrives after the hold
+drain(_t)
+check(_d.text == "", "a late result overlapping a past hold is dropped")
+_t.offer(result("Fresh.", start=75.0, length=2.0), origin=50.0)  # 125..127
+drain(_t)
+check(_d.text == "Fresh. ", "a late result not overlapping a past hold is typed")
+_d.clock.t = 200.0
+_t.offer(result("Stale.", start=47.0, length=2.0), origin=50.0)
+drain(_t)
+check(_d.text == "Fresh. Stale. ", "holds are forgotten after about 60 s")
 
 print("Thread")
 _d = FakeDesktop()

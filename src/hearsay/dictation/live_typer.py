@@ -8,13 +8,19 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from hearsay.constants import AUDIO_SOURCE_SYSTEM
 from hearsay.transcription.engine import TranscriptionResult
 from hearsay.utils.threading_utils import StoppableThread
 
+if TYPE_CHECKING:
+    from hearsay.dictation.push_to_talk import Dictation
+
 log = logging.getLogger(__name__)
+
+# How long a finished push-to-talk hold still filters late results (s).
+HOLD_MEMORY_S = 60.0
 
 
 def format_live_text(text: str) -> str:
@@ -59,7 +65,14 @@ class LiveTyper(StoppableThread):
             later.
         clock: Monotonic time.
 
-    ``offer()`` and ``clear()`` are thread-safe. ``pump()`` is one step (the
+    Push-to-talk wins: ``dictation_started()`` / ``dictation_finished()``
+    (from the dictation controller's capture callbacks) mark a hold, and any
+    system utterance whose span overlaps it is dropped, even one only partly
+    inside, or partly typed. Speech that ended before the press is still
+    typed. This filters what is typed; capture never stops. With nothing
+    offered they only record the hold.
+
+    ``offer()``, ``clear()`` and the dictation calls are thread-safe. ``pump()`` is one step (the
     thread's loop calls it; tests call it directly). Logs record text
     lengths only, never the words.
     """
@@ -83,11 +96,53 @@ class LiveTyper(StoppableThread):
         self._lock = threading.Lock()
         self._queue: collections.deque[_Item] = collections.deque()
         self._wake = threading.Event()
+        # Push-to-talk: the pending press's start, and finished holds as
+        # (start, end) spans, kept HOLD_MEMORY_S past their end.
+        self._pending_start: float | None = None
+        self._holds: list[tuple[float, float]] = []
+
+    def dictation_started(self, at: float) -> None:
+        """A push-to-talk capture began at monotonic time *at* (pre-roll
+        included). Until it finishes, an item whose span ends at or after
+        *at* is held back, and so is everything queued behind it."""
+        with self._lock:
+            self._pending_start = at
+
+    def dictation_finished(self, dictation: Dictation | None) -> None:
+        """The push-to-talk capture ended: drop every queued item whose span
+        overlaps the hold and release the rest. The hold is the dictation's
+        ``started``..``ended``, or press time to now for None (a tap, cancel
+        or empty capture). It is remembered for ``HOLD_MEMORY_S`` so a result
+        still being transcribed is dropped when offered. Without a press
+        seen and with None, nothing happens."""
+        with self._lock:
+            start, self._pending_start = self._pending_start, None
+            if dictation is not None:
+                start, end = dictation.started, dictation.ended
+            elif start is None:
+                return
+            else:
+                end = self._clock()
+            self._holds.append((start, end))
+            kept = [item for item in self._queue if not self._overlaps_hold(item)]
+            dropped = len(self._queue) - len(kept)
+            self._queue = collections.deque(kept)
+        if dropped:
+            log.info("Live typing: dropped %d item(s) overlapping push-to-talk", dropped)
+        self._wake.set()
+
+    def _overlaps_hold(self, item: _Item) -> bool:
+        """Whether *item* overlaps a remembered hold (forgetting old ones).
+        Call with the lock held."""
+        cutoff = self._clock() - HOLD_MEMORY_S
+        self._holds = [h for h in self._holds if h[1] >= cutoff]
+        return any(item.start <= end and item.end >= start for start, end in self._holds)
 
     def offer(self, result: TranscriptionResult, origin: float) -> None:
-        """Queue *result* if it is final, not dictated, from system audio, and
-        has text. *origin* is the monotonic time its capture's clock started
-        (``window_start`` is relative to it)."""
+        """Queue *result* if it is final, not dictated, from system audio, has
+        text, and doesn't overlap a recent push-to-talk hold. *origin* is the
+        monotonic time its capture's clock started (``window_start`` is
+        relative to it)."""
         if result.is_partial or result.dictated or result.source != AUDIO_SOURCE_SYSTEM:
             return
         text = format_live_text(result.text)
@@ -95,8 +150,13 @@ class LiveTyper(StoppableThread):
             return
         start = origin + result.window_start
         end = start + (result.segments[-1].get("end", 0.0) if result.segments else 0.0)
+        item = _Item(text, start, end)
         with self._lock:
-            self._queue.append(_Item(text, start, end))
+            if self._overlaps_hold(item):
+                log.info("Live typing: dropped %d characters overlapping push-to-talk",
+                         len(text))
+                return
+            self._queue.append(item)
         self._wake.set()
 
     def clear(self) -> None:
@@ -117,6 +177,8 @@ class LiveTyper(StoppableThread):
             if not self._queue:
                 return False
             item = self._queue[0]
+            if self._pending_start is not None and item.end >= self._pending_start:
+                return False
         if self._any_key_held():
             return False
         if self._hearsay_focused():
