@@ -1236,6 +1236,7 @@ class _Keys:
         self.router = KeyRouter(
             self, on_toggle_session=lambda: self.events.append("session"),
             on_toggle_window=lambda: self.events.append("window"),
+            on_toggle_live_typing=lambda: self.events.append("live typing"),
             bindings=bindings, is_down=(self.physical.__contains__ if resync else None),
         )
 
@@ -2052,6 +2053,31 @@ finally:
 _iss = (Path(__file__).resolve().parent.parent / "installer.iss").read_text(encoding="utf-8")
 check(f"AppMutex={_si_mod.INSTANCE_NAME}" in _iss,
       "installer.iss AppMutex names the instance lock, so Setup asks to close any running Hearsay")
+
+print("== Tray: notices sent before the icon shows are queued, not dropped ==")
+from hearsay.ui.tray import SystemTrayIcon  # noqa: E402
+
+
+class _FakeTrayIcon:
+    visible = False
+
+    def __init__(self):
+        self.shown = []
+
+    def notify(self, message, title):
+        self.shown.append(message)
+
+
+_noop = lambda *a: None  # noqa: E731
+_tray = SystemTrayIcon(*([_noop] * 8))
+_tray._icon = _fake_icon = _FakeTrayIcon()
+_tray.notify("model failed")
+check(_fake_icon.shown == [], "a notice before the icon shows is held back")
+_tray._on_icon_ready(_fake_icon)
+check(_fake_icon.visible and _fake_icon.shown == ["model failed"],
+      f"the held notice shows once the icon does ({_fake_icon.shown})")
+_tray.notify("later")
+check(_fake_icon.shown == ["model failed", "later"], "later notices show at once")
 
 print()
 if FAILURES:

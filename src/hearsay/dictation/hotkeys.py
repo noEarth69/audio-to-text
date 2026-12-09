@@ -281,8 +281,8 @@ class KeyRouter:
       key-downs are not forwarded. The key that started a hold ends it, even
       if the binding changes meanwhile.
     - A non-modifier key pressed with exactly a combo's modifiers fires
-      *on_toggle_session* / *on_toggle_window* / *on_toggle_live_typing*
-      (optional), once per press.
+      *on_toggle_session* / *on_toggle_window* / *on_toggle_live_typing*,
+      once per press.
     - While a capture runs (``begin_capture``), keys go to the capture only:
       the next key (``CAPTURE_KEY``) or the next modifiers + key
       (``CAPTURE_COMBO``) is passed to its callback as a config string; Esc
@@ -302,9 +302,9 @@ class KeyRouter:
         controller: Any,
         on_toggle_session: Callable[[], None],
         on_toggle_window: Callable[[], None],
+        on_toggle_live_typing: Callable[[], None],
         bindings: HotkeyBindings = DEFAULT_BINDINGS,
         is_down: Callable[[int], bool] | None = None,
-        on_toggle_live_typing: Callable[[], None] | None = None,
     ) -> None:
         self._controller = controller
         self._on_toggle_session = on_toggle_session
@@ -318,7 +318,7 @@ class KeyRouter:
         self._ptt_vk = 0
         self._session: Combo | None = None
         self._window: Combo | None = None
-        self._live_typing_combo: Combo | None = None
+        self._live_typing: Combo | None = None
         self.set_bindings(bindings)
 
     def set_bindings(self, bindings: HotkeyBindings) -> None:
@@ -329,7 +329,7 @@ class KeyRouter:
         live_typing = parse_combo(bindings.toggle_live_typing)
         with self._lock:
             self._ptt_vk, self._session, self._window = ptt_vk, session, window
-            self._live_typing_combo = live_typing
+            self._live_typing = live_typing
 
     def begin_capture(self, kind: str, on_done: Callable[[str | None], None]) -> None:
         """Send the next key (*kind* ``CAPTURE_KEY``) or combination
@@ -370,9 +370,8 @@ class KeyRouter:
                     mods = _held_modifiers(self._held - {vk})
                     for combo, fire in ((self._session, self._on_toggle_session),
                                         (self._window, self._on_toggle_window),
-                                        (self._live_typing_combo, self._on_toggle_live_typing)):
-                        if (fire is not None and combo is not None
-                                and combo.vk == vk and combo.modifiers == mods):
+                                        (self._live_typing, self._on_toggle_live_typing)):
+                        if combo is not None and combo.vk == vk and combo.modifiers == mods:
                             actions.append(fire)
         self._run(actions)
 

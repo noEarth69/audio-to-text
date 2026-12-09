@@ -21,10 +21,19 @@ log = logging.getLogger(__name__)
 
 # How long a finished push-to-talk hold still filters late results (s).
 HOLD_MEMORY_S = 60.0
-# Longest typing waits after a release for the dictation's paste (s).
-PASTE_WAIT_S = 10.0
+# Longest typing waits, after a release, for the dictation's transcription (s).
+# Only a safety net: the worker reports every dictation (also a failed or
+# dropped one) and runs it ahead of other jobs, but a long hold on a CPU can
+# take minutes.
+TRANSCRIBE_WAIT_S = 300.0
 # Longest a dictation's paste waits for a part-typed utterance to finish (s).
 STARTED_FINISH_WAIT_S = 10.0
+# Longest typing waits, once the dictation is transcribed, for its paste (s):
+# the paste's own wait for a started utterance, plus time to paste.
+PASTE_WAIT_S = STARTED_FINISH_WAIT_S + 10.0
+# Most early paste reports kept. Each is normally consumed at once; the cap
+# bounds odd ones (a repeat, or one arriving after the paste wait gave up).
+_PASTED_EARLY_MAX = 8
 
 
 def format_live_text(text: str) -> str:
@@ -37,7 +46,7 @@ def format_live_text(text: str) -> str:
 
 
 @dataclass
-class _Item:
+class _QueuedUtterance:
     """One utterance waiting to be typed; its span is in monotonic seconds.
     ``started`` is set (under the lock) as its first character is claimed;
     from then on it is typed to the end. ``typed`` counts the characters
@@ -57,6 +66,14 @@ def _remove(dictations: list[Dictation], dictation: Dictation) -> bool:
             del dictations[i]
             return True
     return False
+
+
+@dataclass
+class _PendingPaste:
+    """A submitted dictation typing waits for, and when it stops waiting."""
+
+    dictation: Dictation
+    deadline: float
 
 
 class _Hold(NamedTuple):
@@ -102,8 +119,10 @@ class LiveTyper(StoppableThread):
     one only partly inside. Speech that ended before the press is still
     typed. This filters what is typed; capture never stops. With nothing
     offered they only record the hold. After a submitted dictation, typing
-    also waits for ``dictation_pasted()`` (at most ``PASTE_WAIT_S``), so
-    text queued meanwhile follows the paste instead of splitting it. A
+    also waits for ``dictation_pasted()``, so text queued meanwhile follows
+    the paste instead of splitting it. The wait follows the dictation: at
+    most ``TRANSCRIBE_WAIT_S`` for its transcription, then, from
+    ``dictation_transcribed()``, at most ``PASTE_WAIT_S`` for the paste. A
     started utterance is exempt: it finishes once the keys are up, and the
     paste waits for it via ``wait_for_started_to_finish()`` (at most
     ``STARTED_FINISH_WAIT_S``).
@@ -132,18 +151,17 @@ class LiveTyper(StoppableThread):
         self._lock = threading.Lock()
         # Notified when the head item leaves the queue (wait_for_started_to_finish).
         self._head_done = threading.Condition(self._lock)
-        self._queue: collections.deque[_Item] = collections.deque()
+        self._queue: collections.deque[_QueuedUtterance] = collections.deque()
         self._wake = threading.Event()
         # Push-to-talk: the pending press's start, and finished holds, kept
         # HOLD_MEMORY_S past their end.
         self._pending_start: float | None = None
         self._holds: list[_Hold] = []
-        # Submitted dictations not yet pasted, ones pasted before their
-        # dictation_finished() (the worker can win that race), and when
-        # typing stops waiting. Matched by identity.
-        self._unpasted: list[Dictation] = []
+        # Submitted dictations not yet pasted (each with when typing stops
+        # waiting for it), and ones pasted before their dictation_finished()
+        # (the worker can win that race). Matched by identity.
+        self._unpasted: list[_PendingPaste] = []
         self._pasted_early: list[Dictation] = []
-        self._paste_deadline = 0.0
 
     def dictation_started(self, started_at: float) -> None:
         """A push-to-talk capture began at monotonic time *started_at*
@@ -161,15 +179,17 @@ class LiveTyper(StoppableThread):
         seen and with None, nothing happens.
 
         A submitted *dictation* also pauses typing until
-        ``dictation_pasted(dictation)`` (at most ``PASTE_WAIT_S``), so typed
-        text never lands in the middle of the paste."""
+        ``dictation_pasted(dictation)``, so typed text never lands in the
+        middle of the paste. The wait is at most ``TRANSCRIBE_WAIT_S``, or
+        ``PASTE_WAIT_S`` if the dictation is already transcribed (its text
+        is set: the worker can win that race)."""
         with self._lock:
             start, self._pending_start = self._pending_start, None
             if dictation is not None:
                 start, end = dictation.started, dictation.ended
                 if not _remove(self._pasted_early, dictation):
-                    self._unpasted.append(dictation)
-                    self._paste_deadline = self._clock() + PASTE_WAIT_S
+                    wait = TRANSCRIBE_WAIT_S if dictation.text is None else PASTE_WAIT_S
+                    self._unpasted.append(_PendingPaste(dictation, self._clock() + wait))
             elif start is None:
                 return
             else:
@@ -181,36 +201,47 @@ class LiveTyper(StoppableThread):
             log.info("Live typing: dropped %d item(s) overlapping push-to-talk", dropped)
         self._wake.set()
 
+    def dictation_transcribed(self, dictation: Dictation) -> None:
+        """*dictation*'s transcription finished and its paste is about to
+        start: typing now waits at most ``PASTE_WAIT_S`` more for it. Before
+        its ``dictation_finished()`` this does nothing; that call sees the
+        text instead."""
+        with self._lock:
+            for pending in self._unpasted:
+                if pending.dictation is dictation:
+                    pending.deadline = self._clock() + PASTE_WAIT_S
+
     def dictation_pasted(self, dictation: Dictation) -> None:
         """*dictation* was pasted, or turned out to have nothing to paste:
         once every submitted one has, typing resumes. Reporting it again
         does nothing."""
         with self._lock:
-            if not _remove(self._unpasted, dictation):
+            kept = [p for p in self._unpasted if p.dictation is not dictation]
+            if len(kept) == len(self._unpasted):
                 if not any(d is dictation for d in self._pasted_early):
                     self._pasted_early.append(dictation)
-                    # Normally consumed at once; bound it against odd reports
-                    # (a repeat, or one arriving after the timeout).
-                    del self._pasted_early[:-8]
+                    del self._pasted_early[:-_PASTED_EARLY_MAX]
+            self._unpasted = kept
         self._wake.set()
 
     def _waiting_for_paste(self) -> bool:
-        """Whether a submitted dictation's paste is still due. Gives up
-        (logged) after ``PASTE_WAIT_S``. Call with the lock held."""
-        if not self._unpasted:
-            return False
-        if self._clock() < self._paste_deadline:
-            return True
-        log.warning("Live typing: no paste after %.0f s; typing resumes", PASTE_WAIT_S)
-        self._unpasted.clear()
-        return False
+        """Whether a submitted dictation's paste is still due. Gives up on
+        one (logged) once its deadline passes. Call with the lock held."""
+        now = self._clock()
+        for pending in self._unpasted:
+            if now >= pending.deadline:
+                stage = "transcription" if pending.dictation.text is None else "paste"
+                log.warning("Live typing: dictation %s not reported in time; typing resumes",
+                            stage)
+        self._unpasted = [p for p in self._unpasted if now < p.deadline]
+        return bool(self._unpasted)
 
     def _forget_old_holds(self) -> None:
         """Drop holds that ended over HOLD_MEMORY_S ago. Call with the lock held."""
         cutoff = self._clock() - HOLD_MEMORY_S
         self._holds = [hold for hold in self._holds if hold.end >= cutoff]
 
-    def _overlaps_hold(self, item: _Item) -> bool:
+    def _overlaps_hold(self, item: _QueuedUtterance) -> bool:
         """Whether *item*'s span overlaps a remembered hold. Call with the
         lock held."""
         return any(item.start <= hold.end and item.end >= hold.start for hold in self._holds)
@@ -227,7 +258,7 @@ class LiveTyper(StoppableThread):
             return
         start = origin + result.window_start
         end = start + (result.segments[-1].get("end", 0.0) if result.segments else 0.0)
-        item = _Item(text, start, end)
+        item = _QueuedUtterance(text, start, end)
         with self._lock:
             self._forget_old_holds()
             if self._overlaps_hold(item):
@@ -237,7 +268,7 @@ class LiveTyper(StoppableThread):
             self._insert_by_start(item)
         self._wake.set()
 
-    def _insert_by_start(self, item: _Item) -> None:
+    def _insert_by_start(self, item: _QueuedUtterance) -> None:
         """Queue *item* in start-time order (ties keep arrival order), but
         never ahead of a started item. A System session's last results are
         offered only once its teardown drains, so newer speech from the
@@ -299,7 +330,7 @@ class LiveTyper(StoppableThread):
             log.info("Live typing: typed %d characters", item.typed)
         return True
 
-    def _drop_unstarted_where(self, drop: Callable[[_Item], bool]) -> int:
+    def _drop_unstarted_where(self, drop: Callable[[_QueuedUtterance], bool]) -> int:
         """Drop every queued item not yet started that *drop* accepts; a
         started one (only ever the head) stays, so no fragment is left
         behind. Returns how many were dropped. Call with the lock held."""
@@ -308,7 +339,7 @@ class LiveTyper(StoppableThread):
         self._queue = collections.deque(kept)
         return dropped
 
-    def _finish(self, item: _Item) -> None:
+    def _finish(self, item: _QueuedUtterance) -> None:
         """Remove *item* from the head of the queue (unless clear() already did)."""
         with self._lock:
             if self._queue and self._queue[0] is item:

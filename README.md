@@ -100,12 +100,12 @@ Hearsay checks whether Windows' default output is a headset (or headphones) or s
 
 Hold **Right Ctrl** (the default push-to-talk key; see [Hotkeys](#hotkeys)) anywhere in Windows, speak, and release. Hearsay transcribes what you said and pastes it at the cursor of the focused window (Notepad, a browser text field, chat, email...), followed by a single space so consecutive dictations flow together. The half-second before you pressed the key is included, so your first word isn't clipped.
 
-- A tap shorter than 0.3 s is ignored, and pressing any other key while Right Ctrl is held (e.g. **Ctrl+C**) cancels the dictation, so normal Ctrl shortcuts keep working.
+- A tap shorter than 0.3 s is ignored, and pressing any other key while the push-to-talk key is held (e.g. **Ctrl+C** with the default Right Ctrl) cancels the dictation, so normal shortcuts keep working.
 - Pasting goes through the clipboard; your previous clipboard text is restored right afterwards (non-text clipboard content such as an image is not preserved). Nothing is pasted when nothing was heard.
 - The main window shows a red **Dictating** dot while the key is held, then "transcribing..." until the text arrives; each dictation is also listed in the window's **Dictation** history, in case it pasted into the wrong place.
 - Dictation outside a session is never written to disk.
-- **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While Right Ctrl is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
-- **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press Right Ctrl, so the very start of a dictation may be clipped.
+- **During a recording session** push-to-talk still pastes at your cursor, and the dictation is also written to the session transcript as **Local**, marked *(dictated)*, in time order with the rest of the conversation. While the push-to-talk key is held, your microphone isn't transcribed a second time as ordinary Local speech; system audio keeps being transcribed normally.
+- **Release mic when idle** (Settings > Microphone, off by default) keeps the microphone closed except during push-to-talk or a session. The mic then opens when you press the push-to-talk key, so the very start of a dictation may be clipped.
 
 ### Live typing
 
@@ -118,19 +118,21 @@ Live typing types system audio -- never your microphone -- into whichever window
 - It works without a recording session. What it hears shows up in the main window's live transcript as **Remote**, but nothing is written to disk.
 - **During a System session** it keeps typing from the session, and the transcript holds only speech from after the session started. When the session stops, live typing carries on.
 - **Starting a Mic or Both session** switches it off with a notice, and it stays off afterwards. It can't be turned on during such a session, so your own voice is never typed live.
-- **Push-to-talk wins:** while you hold Right Ctrl, only your dictation is pasted. System speech that overlaps the hold, even partly, is dropped unless it had already started typing. An utterance that was mid-typing when you pressed finishes after you release, before the paste. Speech that ended before you pressed the key is still typed, and typing resumes after the paste.
+- **Push-to-talk wins:** while you hold the push-to-talk key, only your dictation is pasted. System speech that overlaps the hold, even partly, is dropped unless it had already started typing. An utterance that was mid-typing when you pressed finishes after you release, before the paste. Speech that ended before you pressed the key is still typed, and typing resumes after the paste.
 - It is always off when Hearsay starts. If you turn it on while the model is still loading, the status line says *Live typing waits for the model…* and typing starts once it loads. If system-audio capture fails, it switches off with a notice.
 - Logs record only how many characters were typed, never the words.
 
 Known limits:
 
 - **Windows running as administrator get nothing, and no error is shown.** Windows blocks typed input from a normal app into an elevated one.
+- **Live typing doesn't warn when it hears nothing.** System audio is silent whenever nothing is playing, so outside a session silence isn't treated as a problem. If nothing gets typed, check that the right output device is selected and not muted. (A System session still warns when it captures no audio.)
 - **Holding a key delays typing.** Typing waits until no key is held, so it never mixes with your own keystrokes or shortcuts, then catches up in order.
 - **Nothing is typed while a Hearsay window has focus.** Speech that arrives then is dropped, not saved for later. An utterance already part-typed pauses instead, and the rest is typed into whichever window has focus next.
 - **There's a gap of about 1 s at System session start and stop**, while capture hands over. The utterance in progress at that moment is cut.
 - **Push-to-talk drops overlapping system speech.** Anything said on the system side while you hold the key is not typed, unless it had already started typing.
 - **Switching live typing off finishes the current utterance first.** Text can keep typing for a few seconds (at most one utterance) after you turn it off.
 - **A paste waits at most 10 s for an utterance being typed.** If it is still unfinished then (say, a key is held down), the paste goes ahead and lands inside it.
+- **Typing pauses until a dictation is pasted.** On CPU, a long dictation can hold live typing back for a while, because typing waits for the dictation to be transcribed. As a safety net, typing resumes if the transcription takes over 5 minutes, or if the paste hasn't happened 20 s after transcription. The paste could then land inside a system utterance being typed.
 - **An older system utterance can land after a dictation.** If it finishes transcribing after the dictation's paste, it is typed after the pasted text.
 - **A System session's last utterance can land after newer speech.** Queued utterances are typed in the order they were spoken. But if newer speech has already started typing when the session's last utterance finishes transcribing (likeliest on CPU), that last utterance is typed after it.
 
@@ -188,7 +190,7 @@ src/hearsay/
 │   ├── devices.py           # Enumerate loopback + mic devices
 │   ├── endpoints.py         # Headset vs speakers detection, device-change watcher (pycaw)
 │   ├── mic_service.py       # App-lifetime mic stream, fanned out to subscribers
-│   ├── recorder.py          # AudioRecorder thread (per session)
+│   ├── recorder.py          # AudioRecorder thread (per session, and live typing's standalone capture)
 │   ├── segmenter.py         # UtteranceSegmenter: Silero VAD, cuts speech at pauses
 │   └── resampler.py         # Resample to 16kHz mono float32
 ├── transcription/
