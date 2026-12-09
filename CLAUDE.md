@@ -2,7 +2,7 @@
 
 Project guide for AI-assisted development sessions. This file is the durable, portable project memory — update it when workflows or architecture change. **This repo is public: never put personal information, machine-specific paths, or incident details in this file or any committed file.**
 
-Hearsay is a Windows tray app: WASAPI loopback + microphone capture → faster-whisper (fully local) → source-labeled markdown transcripts. Run from source: `python -m hearsay` with `src` on `PYTHONPATH`. On a GPU, also put the venv's `Lib/site-packages/nvidia/{cublas,cudnn,cuda_nvrtc}/bin` folders on `PATH` (the installer bundles these DLLs; from source, CUDA transcription otherwise fails per utterance with `cublas64_12.dll is not found` while capture keeps running).
+Hearsay is a Windows tray app: WASAPI loopback + microphone capture → faster-whisper (fully local) → source-labeled markdown transcripts. Run from source: `python -m hearsay` with `src` on `PYTHONPATH`. On a GPU, also put the venv's `Lib/site-packages/nvidia/{cublas,cudnn,cuda_nvrtc}/bin` folders on `PATH` (the installer bundles the CUDA DLL folders `Hearsay.spec` collects; from source, CUDA transcription otherwise fails per utterance with `cublas64_12.dll is not found` while capture keeps running).
 
 ## Build & release
 
