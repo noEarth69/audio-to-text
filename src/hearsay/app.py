@@ -81,8 +81,9 @@ def _stop_and_join(recorder: AudioRecorder) -> None:
 
 
 def _live_origin(recorder: AudioRecorder | None) -> float | None:
-    """The capture origin a session's results are typed against, or None
-    when they must not be typed: only a System session feeds live typing."""
+    """The capture origin *recorder*'s results are typed against, or None
+    when they must not be typed: only system-only capture feeds live typing
+    (the standalone capture, or a System session)."""
     if recorder is None or recorder.source != AUDIO_SOURCE_SYSTEM:
         return None
     return recorder.capture_origin
@@ -123,10 +124,10 @@ class HearsayApp:
     or Both session switches live typing off (with a notice) for good, and
     turning it on during one is refused: the microphone is never typed live.
 
-    Switched on while the model loads, it
-    stays on and its capture starts once the model is ready; a failed model
-    refuses it or switches it off, as does a capture failure (loudly). Silence
-    is not a failure: the standalone capture has no no-audio handler.
+    Switched on while the model loads, it stays on and its capture starts
+    once the model is ready; a failed model refuses it or switches it off, as
+    does a capture failure (loudly). Silence is not a failure: the standalone
+    capture has no no-audio handler.
     """
 
     def __init__(self) -> None:
@@ -162,7 +163,9 @@ class HearsayApp:
 
         # State
         self._recording = False
-        self._session_source: str | None = None  # while recording
+        # The session's source while recording — known from start, before
+        # its recorder exists (live typing's turn-on checks it).
+        self._session_source: str | None = None
         self._recording_start_time: float | None = None
         self._teardown_thread: threading.Thread | None = None
         # Set once the previous session's recorder has exited and released the
@@ -743,11 +746,11 @@ class HearsayApp:
             self._window.set_busy(False)
         self._set_status("Saving...")
 
-        released = threading.Event()
+        previous, released = self._devices_released, threading.Event()
         self._devices_released = released
         args = (self._recorder, self._session, self._writer,
                 self._recording_start_time, self._transcript_queue, final_status,
-                released, self._session_holds_mic)
+                released, self._session_holds_mic, previous, self._live_gen)
         self._session_holds_mic = False
         self._recorder = None
         self._session = None
@@ -780,6 +783,8 @@ class HearsayApp:
         final_status: str = "Idle",
         devices_released: threading.Event | None = None,
         holds_mic: bool = False,
+        previous_release: threading.Event | None = None,
+        live_gen: int = 0,
     ) -> None:
         """Blocking recording teardown — runs on a background thread."""
         # 1. Stop the recorder first so it flushes its in-progress utterances to the
@@ -791,6 +796,10 @@ class HearsayApp:
         if holds_mic:
             self._mic_service.release()
         if devices_released is not None:
+            # A session stopped before its recorder started still waits for
+            # whoever held the devices before it (e.g. live typing's capture).
+            if previous_release is not None:
+                previous_release.wait(timeout=60)
             devices_released.set()
 
         # 2. Wait for this session's queued + in-flight transcription. The
@@ -801,7 +810,7 @@ class HearsayApp:
 
         # 3. Drain results that arrived after polling stopped.
         self._consume_results(transcript_queue, writer, on_main_thread=False,
-                              origin=_live_origin(recorder))
+                              origin=_live_origin(recorder), live_gen=live_gen)
 
         # 4. Finalize the transcript.
         duration = time.time() - start_time if start_time else None
@@ -828,7 +837,8 @@ class HearsayApp:
             self._window.end_session(end_time)
         if not self._recording:
             if final_status == "Idle" and self._live_typing:
-                final_status = _LIVE_TYPING_ON_STATUS
+                loaded = self._worker is not None and self._worker.loaded
+                final_status = _LIVE_TYPING_ON_STATUS if loaded else _LIVE_TYPING_WAITS_STATUS
             self._set_status(final_status)
 
     def _poll_transcripts(self) -> None:
@@ -836,9 +846,8 @@ class HearsayApp:
         if not self._recording:
             return
 
-        recorder = self._recorder
         self._consume_results(self._transcript_queue, self._writer, on_main_thread=True,
-                              origin=_live_origin(recorder))
+                              origin=_live_origin(self._recorder), live_gen=self._live_gen)
         if self._recording:
             safe_after(self._root, TRANSCRIPT_POLL_MS, self._poll_transcripts)
 
@@ -848,10 +857,12 @@ class HearsayApp:
         writer: MarkdownWriter | None,
         on_main_thread: bool,
         origin: float | None = None,
+        live_gen: int = 0,
     ) -> None:
         """Write every queued final to the transcript; show every result in
         the window (partials only there, greyed, until their final replaces them),
-        and offer it to live typing (*origin*: the session's capture origin)."""
+        and offer it to live typing (*origin*: the session's capture origin,
+        *live_gen*: the live-typing generation the results belong to)."""
         try:
             while True:
                 result = transcript_queue.get_nowait()
@@ -859,20 +870,22 @@ class HearsayApp:
                     writer.append(result)
                 if on_main_thread:
                     self._show_result(result)
-                    self._offer_live(result, origin)
+                    self._offer_live(result, origin, live_gen)
                 else:
                     safe_after(self._root, 0, self._show_result, result)
-                    safe_after(self._root, 0, self._offer_live, result, origin)
+                    safe_after(self._root, 0, self._offer_live, result, origin, live_gen)
         except queue.Empty:
             pass
 
-    def _offer_live(self, result: TranscriptionResult, origin: float | None) -> None:
-        """Main thread: offer a session result to the typer while live typing
-        is on (only during a System session — any other switches it off).
-        Checked here, on the main thread, so a result drained after live
-        typing was switched off is never typed."""
+    def _offer_live(self, result: TranscriptionResult, origin: float | None,
+                    live_gen: int) -> None:
+        """Main thread: offer a result to the typer while live typing is still
+        on in generation *live_gen*. Checked here, on the main thread, so a
+        result drained after live typing was switched off — even if it was
+        switched back on since — is never typed. *origin* None: not typed."""
         typer = self._live_typer
-        if self._live_typing and typer is not None and origin is not None:
+        if (self._live_typing and live_gen == self._live_gen
+                and typer is not None and origin is not None):
             typer.offer(result, origin)
 
     # ── Live typing (main thread) ──────────────────────────────────
@@ -964,13 +977,11 @@ class HearsayApp:
         (system results show as Remote). Never written to disk."""
         if capture is not self._live_capture:
             return
-        recorder, typer = capture.recorder, self._live_typer
+        origin = _live_origin(capture.recorder)
         try:
             while True:
                 result = capture.results.get_nowait()
-                origin = recorder.capture_origin if recorder is not None else None
-                if typer is not None and origin is not None:
-                    typer.offer(result, origin)
+                self._offer_live(result, origin, self._live_gen)
                 self._show_result(result)
         except queue.Empty:
             pass
