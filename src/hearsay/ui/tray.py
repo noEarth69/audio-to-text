@@ -117,13 +117,18 @@ class SystemTrayIcon:
         if self._icon:
             self._icon.icon = icon_processing()
 
-    def notify(self, message: str, title: str | None = None) -> None:
-        """Show a Windows toast/balloon notification."""
-        if self._icon:
-            try:
-                self._icon.notify(message, title or APP_NAME)
-            except Exception:
-                log.warning("Tray notification failed", exc_info=True)
+    def notify(self, message: str, title: str | None = None) -> bool:
+        """Show a Windows toast/balloon notification. False if it couldn't be
+        handed to Windows (the icon isn't showing yet, or the call failed);
+        True doesn't mean it was seen — Windows may have notifications off."""
+        if not (self._icon and self._icon.visible):
+            return False
+        try:
+            self._icon.notify(message, title or APP_NAME)
+        except Exception:
+            log.warning("Tray notification failed", exc_info=True)
+            return False
+        return True
 
     def run(self) -> None:
         """Start the tray icon (blocking -- run in a daemon thread)."""
