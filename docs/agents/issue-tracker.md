@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+The issue is the only copy of a spec, plan, or ticket: draft it locally if needed, but the committed version is the issue body (add later decisions as comments). Copies that used to sit in `docs/specs/` and `plan.md` are in git history; the specs are #1 (v1.2, tickets #2–#12) and #14 (live typing).
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
