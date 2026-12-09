@@ -84,6 +84,17 @@ def _set_bindings(config: AppConfig, bindings: HotkeyBindings) -> None:
     config.hotkey_toggle_live_typing = bindings.toggle_live_typing
 
 
+def _bind_free_live_typing_hotkey(config: AppConfig) -> bool:
+    """For a config from before live typing whose hotkeys clash with the new
+    default: bind live typing to the first fallback that makes every hotkey
+    valid, keeping the others. False if none does (the others are invalid)."""
+    for candidate in LIVE_TYPING_FALLBACK_HOTKEYS:
+        config.hotkey_toggle_live_typing = candidate
+        if validate_bindings(_bindings_of(config)) is None:
+            return True
+    return False
+
+
 class ConfigManager:
     """Load and save AppConfig to JSON in %APPDATA%\\Hearsay.
 
@@ -122,8 +133,8 @@ class ConfigManager:
                     config.beam_size = DEFAULT_BEAM_SIZE
                 problem = validate_bindings(_bindings_of(config))
                 if problem and "hotkey_toggle_live_typing" not in data:
-                    problem = self._free_live_typing_hotkey(config, problem)
-                    if problem is None:
+                    if _bind_free_live_typing_hotkey(config):
+                        problem = None
                         log.warning(
                             "Default live-typing hotkey clashes with the configured "
                             "hotkeys; using %s", config.hotkey_toggle_live_typing,
@@ -141,17 +152,6 @@ class ConfigManager:
             except Exception:
                 log.warning("Failed to load config, using defaults", exc_info=True)
         return AppConfig()
-
-    @staticmethod
-    def _free_live_typing_hotkey(config: AppConfig, problem: str) -> str | None:
-        """A config from before live typing whose hotkeys clash with the new
-        default: bind live typing to the first free fallback, keeping the
-        user's other hotkeys. Returns the remaining problem (None if fixed)."""
-        for candidate in LIVE_TYPING_FALLBACK_HOTKEYS:
-            config.hotkey_toggle_live_typing = candidate
-            if validate_bindings(_bindings_of(config)) is None:
-                return None
-        return problem
 
     def bindings(self) -> HotkeyBindings:
         """The configured global hotkeys."""

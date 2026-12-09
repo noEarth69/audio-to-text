@@ -11,7 +11,8 @@ Hearsay has focus, clear(), push-to-talk dropping overlapping system speech
 and typing waiting for the dictation's paste (with the paster's and the
 dictation controller's completion callbacks), and the paced typing thread;
 the live-typing
-hotkey (default, validation, key routing, config load and fallback).
+hotkey (default, validation, key routing, config load and fallback,
+and the upgrade substitute for a taken Ctrl+Alt+T with its one-time notice).
 """
 import sys
 import time
@@ -585,6 +586,10 @@ with tempfile.TemporaryDirectory() as _dir:
     _b = ConfigManager(path=_cfg).bindings()
     check(_b.toggle_session == "<ctrl>+<alt>+t" and _b.toggle_live_typing == "<ctrl>+<alt>+y",
           f"the next free fallback is used when the first is taken too ({_b})")
+    _cfg.write_text(json.dumps({"hotkey_toggle_window": "<ctrl>+<alt>+t"}), encoding="utf-8")
+    _b = ConfigManager(path=_cfg).bindings()
+    check(_b.toggle_window == "<ctrl>+<alt>+t" and _b.toggle_live_typing == "<ctrl>+<alt>+<shift>+t",
+          f"a window hotkey on Ctrl+Alt+T is kept too ({_b})")
     _cfg.write_text(json.dumps({"ptt_key": "a", "hotkey_toggle_session": "<ctrl>+<alt>+t"}),
                     encoding="utf-8")
     _cm = ConfigManager(path=_cfg)
